@@ -1,4 +1,4 @@
-"""Desktop notifications when a usage limit gets close or runs out.
+"""Desktop notifications when a usage limit is on pace to run out, gets close or runs out.
 
 LimitAlerts decides when to alert (once per level and limit period, remembered in the JSON
 cache, because SwiftBar and Argos start a fresh process every minute). A Notifier only shows
@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol, Seque
 from .domain import PROVIDER_NAMES, AccountRow, Clock, Window
 from .i18n import EN, VI, Translator
 from .infra import Cli, CliLocator, JsonCache
+from .pace import project_pace
 
 NOTIFY_TIMEOUT_SECONDS = 3
 NOTIFY_OSASCRIPT = "/usr/bin/osascript"  # Apple's own, never a shim earlier on PATH
@@ -26,9 +27,14 @@ NOTIFY_SAME_PERIOD_SECONDS = 3600
 # An alert for a limit without a known reset is forgotten after this long, or as soon as the
 # limit is seen below the level again.
 NOTIFY_FORGET_SECONDS = 8 * 86400
-NOTIFY_CRIT, NOTIFY_FULL = "crit", "full"
+NOTIFY_PACE, NOTIFY_CRIT, NOTIFY_FULL = "pace", "crit", "full"
+# Lowest first: an alert also stands for every level below it in the same period.
+NOTIFY_LEVELS = (NOTIFY_PACE, NOTIFY_CRIT, NOTIFY_FULL)
 
 NOTIFY_TEXT = {
+    # {left}: "sau 3 giờ" / "in 3h" (Presenter.time_left).
+    "notify_pace": {VI: "{account}, {window}: theo đà này sẽ hết {left}",
+                    EN: "{account}, {window}: at this pace it runs out {left}"},
     "notify_crit": {VI: "{account}, {window}: đã dùng {pct}%",
                     EN: "{account}, {window}: {pct}% used"},
     "notify_full": {VI: "{account}, {window}: đã hết hạn mức",
@@ -108,7 +114,8 @@ def notify_send_notifier(locator: CliLocator) -> Notifier:
 
 
 class LimitAlerts:
-    """Alerts once when a limit reaches `crit` percent and once more when it is used up.
+    """Alerts once when a limit is on pace to run out before its reset (the menu's "runs out"
+    warning), once when it reaches `crit` percent and once more when it is used up.
 
     An alert is remembered per account, limit and level until its period resets, so the next
     period alerts again. Rows with an error are skipped: their numbers are old.
@@ -155,19 +162,29 @@ class LimitAlerts:
         if w.pct is None or (w.reset and w.reset <= now):
             return None  # no such limit, or numbers from a period that has already ended
         keys = {level: json.dumps([row.provider, row.label, w.kind, w.name, level])
-                for level in (NOTIFY_CRIT, NOTIFY_FULL)}
+                for level in NOTIFY_LEVELS}
         if not w.reset:  # no reset to tell periods apart: below the level again starts anew
             for level, threshold in ((NOTIFY_CRIT, self._crit), (NOTIFY_FULL, 100.0)):
                 if w.pct < threshold:
                     sent.pop(keys[level], None)
-        level = NOTIFY_FULL if w.pct >= 100 else NOTIFY_CRIT if w.pct >= self._crit else None
+        level = self._level(w, now)
         if level is None or self._same_period(sent.get(keys[level]), w.reset):
             return None
         record = {"reset": w.reset, "at": now}
-        sent[keys[level]] = record
-        if level == NOTIFY_FULL:
-            sent[keys[NOTIFY_CRIT]] = record  # one toast, not "92%" and "used up" at once
-        return self._message(row, w, level)
+        # One toast, not "runs out", "92%" and "used up" at once, and no "runs out" after a
+        # dip below crit later in the same period.
+        for lower in NOTIFY_LEVELS[:NOTIFY_LEVELS.index(level) + 1]:
+            sent[keys[lower]] = record
+        return self._message(row, w, level, now)
+
+    def _level(self, w: Window, now: int) -> Optional[str]:
+        assert w.pct is not None
+        if w.pct >= 100:
+            return NOTIFY_FULL
+        if w.pct >= self._crit:
+            return NOTIFY_CRIT
+        pace = project_pace(w, now)
+        return NOTIFY_PACE if pace is not None and pace.run_out_at is not None else None
 
     @staticmethod
     def _valid(entry: Any) -> bool:
@@ -185,12 +202,17 @@ class LimitAlerts:
             return entry["reset"] + NOTIFY_SAME_PERIOD_SECONDS < now
         return entry["at"] + NOTIFY_FORGET_SECONDS < now
 
-    def _message(self, row: AccountRow, w: Window, level: str) -> Tuple[str, str]:
+    def _message(self, row: AccountRow, w: Window, level: str, now: int) -> Tuple[str, str]:
         tr = self._tr
         account = "%s %s" % (row.short, row.label)
         window = self._window_name(w)
         if level == NOTIFY_FULL:
             body = tr("notify_full", account=account, window=window)
+        elif level == NOTIFY_PACE:
+            pace = project_pace(w, now)
+            assert pace is not None and pace.run_out_at is not None
+            body = tr("notify_pace", account=account, window=window,
+                      left=self._time_left(int(pace.run_out_at)))
         else:
             body = tr("notify_crit", account=account, window=window, pct="%d" % round(w.pct))
         if w.reset:

@@ -60,8 +60,9 @@ distribution.
   account.
 - Refreshes every 3 minutes (or click "Làm mới ngay" / "Refresh now"). All accounts are read at the
   same time, so 10 accounts refresh as fast as one.
-- Notifications: you get a desktop notification when a limit reaches 90% and again at 100%.
-  Turn them off with `notify = off`.
+- Notifications: you get a desktop notification when a limit is on pace to run out before its
+  reset ("at this pace it runs out in 3h, resets in 2d"), when it reaches 90% and again at 100%,
+  each once per limit period. Turn them off with `notify = off`.
 - On Linux and Windows a Claude browser login can expire while `claude` is not running; the menu
   then says so, and opening `claude` once renews it.
 - Too many accounts in the bar? Untick "Hiện trên thanh menu" / "Show in the menu bar" under an
@@ -85,7 +86,7 @@ distribution.
   hide = c-m, c-nsc             # accounts (by name) left out of the bar
   compact = on                  # only an icon in the bar
   colors = on                   # color the numbers by level too (default: icons only)
-  notify = off                  # no notifications (they come at the crit % and at 100%)
+  notify = off                  # no notifications (run-out pace, the crit % and 100%)
   warn = 70                     # warning from this % (default 70)
   crit = 90                     # critical and a notification from this % (default 90)
   codex = off                   # hide Codex accounts
@@ -117,7 +118,7 @@ The code lives in `src/claude_usage/` (Python 3.9, standard library only):
 | `codex.py` | Codex accounts (`~/.codex`, `CODEX_HOME`, `~/.codex-*`) and the `codex app-server` reader |
 | `antigravity.py` | the `agy` account and the `agy -p /usage` reader |
 | `pace.py` | pace and run-out projection ("will run out before the reset") |
-| `notify.py` | threshold notifications (90% and 100%) |
+| `notify.py` | notifications: on pace to run out, 90% and 100% |
 | `updater.py` | release check and self-update |
 | `view.py`, `i18n.py` | the menu model and its Vietnamese / English text |
 | `xbar.py`, `tray.py`, `tray_win32.py`, `tray_gtk.py` | frontends: SwiftBar/Argos text, tray icons |

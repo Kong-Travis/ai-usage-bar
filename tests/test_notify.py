@@ -65,10 +65,11 @@ class Base(unittest.TestCase):
 
 class WhenToAlert(Base):
     def test_reaching_crit_alerts_once_then_stays_quiet(self):
-        self.assertEqual(self.run_check(row(89)), [])
-        self.assertEqual(self.run_check(row(92)),
-                         [("Claude Code", "C claude, 5h: 92% used, resets in 120m")])
-        self.assertEqual(self.run_check(row(95)), [])
+        late = T0 + 20 * 60  # 4h40m into the window: 89% is on course for 95%, not 100%
+        self.assertEqual(self.run_check(row(89, reset=late)), [])
+        self.assertEqual(self.run_check(row(92, reset=late)),
+                         [("Claude Code", "C claude, 5h: 92% used, resets in 20m")])
+        self.assertEqual(self.run_check(row(95, reset=late)), [])
 
     def test_used_up_alerts_once_more(self):
         self.run_check(row(92))
@@ -121,10 +122,45 @@ class WhenToAlert(Base):
                          [("Claude Code", "C claude, 5h: 92% used")])  # no reset time known
 
 
+class PaceAlerts(Base):
+    """5-hour rows reset at T0 + 2h, so 3 of the 5 hours have passed."""
+
+    def test_on_pace_to_run_out_alerts_once_per_period(self):
+        self.assertEqual(self.run_check(row(50)), [])  # on course for 83%: no warning
+        # 70% in 3h: 100% in another 77 minutes, before the reset in 120.
+        self.assertEqual(self.run_check(row(70)),
+                         [("Claude Code", "C claude, 5h: at this pace it runs out in 77m, "
+                                          "resets in 120m")])
+        self.assertEqual(self.run_check(row(75)), [])
+        self.clock.t = T0 + 3 * HOUR  # that window has reset; the new one is 3h in again
+        self.assertEqual(len(self.run_check(row(70, reset=T0 + 5 * HOUR))), 1)
+
+    def test_pace_then_crit_then_full_is_one_toast_each_and_nothing_after_a_dip(self):
+        shown = [self.run_check(row(p)) for p in (70, 92, 100, 100, 80)]
+        self.assertEqual([len(s) for s in shown], [1, 1, 1, 0, 0])
+        self.assertIn("92% used", shown[1][0][1])
+        self.assertIn("limit reached", shown[2][0][1])
+
+    def test_first_seen_at_crit_is_one_toast_and_no_pace_after_a_dip(self):
+        self.assertEqual([len(self.run_check(row(p))) for p in (92, 85)], [1, 0])
+
+    def test_no_warning_before_the_projection_settles(self):
+        # 20 minutes into a 5-hour window, 30% says little about the rest of it.
+        self.assertEqual(self.run_check(row(30, reset=T0 + 4 * HOUR + 40 * 60)), [])
+
+    def test_vietnamese_text_with_the_real_presenter(self):
+        presenter = Presenter(self.clock, Translator("vi"), "1.3.5", "https://x.test", 70, 90, 3)
+        LimitAlerts(self.notes, self.cache, Translator("vi"), 90, presenter.time_left,
+                    presenter.window_name, self.clock).check([row(70)])
+        self.assertEqual(self.notes.shown, [
+            ("Claude Code", "C claude, 5 giờ: theo đà này sẽ hết sau 1 giờ 18 phút, reset sau 2 giờ"),
+        ])
+
+
 class Memory(Base):
     def test_past_periods_are_pruned_from_the_cache(self):
         self.run_check(row(92, reset=T0 + HOUR))
-        self.assertEqual(len(self.cache.load(NOTIFY_CACHE_NAME)), 1)
+        self.assertEqual(len(self.cache.load(NOTIFY_CACHE_NAME)), 2)  # crit, and pace under it
         self.clock.t = T0 + 3 * HOUR
         self.run_check(row(10, label="other"))
         self.assertEqual(self.cache.load(NOTIFY_CACHE_NAME), {})

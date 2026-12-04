@@ -240,7 +240,8 @@ class BuildTest(TempHome):
 
     @unittest.skipIf(os.name == "nt", "fake CLIs are shell scripts")
     def test_a_limit_past_crit_notifies_once_unless_the_account_is_hidden(self):
-        # The fake Codex reports 78% of its 5-hour limit, past crit = 75.
+        # The fake Codex reports 78% of its 5-hour limit, past crit = 75, and 73% of its weekly
+        # limit with 3 of 7 days left, on pace to run out before that reset.
         self.write(".codex/auth.json", json.dumps({"auth_mode": "chatgpt", "tokens": {"a": "b"}}))
         self.fake_cli("codex", "fake_codex.py")
         clock = FakeClock()
@@ -262,8 +263,9 @@ class BuildTest(TempHome):
         self.write(".config/claude-usage.conf", "keychain = off\ncrit = 75\n")
         for _ in range(2):  # the second menu must not repeat the alert
             build(host, clock=clock, http=FakeHttp(clock), notifier=shown).app.menu()
-        self.assertEqual([title for title, _ in shown.sent], ["Codex"])
+        self.assertEqual([title for title, _ in shown.sent], ["Codex", "Codex"])
         self.assertIn("78%", shown.sent[0][1])
+        self.assertIn("theo đà này sẽ hết", shown.sent[1][1])
 
     def test_providers_can_be_switched_off(self):
         self.write(".config/claude-usage.conf", "keychain = off\ncodex = off\nagy = off\n")
