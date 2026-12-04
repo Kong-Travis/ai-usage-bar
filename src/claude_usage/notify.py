@@ -191,8 +191,9 @@ class LimitAlerts:
         """Whether w is the first fresh look at a limit whose crit or full alert's period has
         since reset. Forgets that period's alerts, so it is said once."""
         assert w.pct is not None
-        if not w.reset or w.pct >= self._crit:  # still close: the crit alert speaks instead
+        if w.pct >= self._crit:  # still close: the crit alert speaks instead
             return False
+        # w.reset may be 0: an idle Antigravity window reports no reset time.
         old = [k for k in keys.values()
                if k in sent and not self._same_period(sent[k], w.reset)]
         if not any(k != keys[NOTIFY_PACE] and 0 < sent[k]["reset"] <= now for k in old):

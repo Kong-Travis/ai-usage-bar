@@ -176,6 +176,14 @@ class BackAlerts(Base):
         self.clock.t = T0 + HOUR + 120
         self.assertEqual(len(self.run_check(row(1, reset=T0 + 6 * HOUR))), 1)
 
+    def test_a_new_period_without_a_reset_time_is_back_too(self):
+        # An idle Antigravity window reports no reset time.
+        self.run_check(row(100, reset=T0 + HOUR))
+        self.clock.t = T0 + HOUR + 120
+        self.assertEqual(self.run_check(row(0, reset=0)),
+                         [("Claude Code", "C claude, 5h: available again (now 0%)")])
+        self.assertEqual(self.run_check(row(0, reset=0)), [])
+
     def test_a_pace_warning_alone_is_not_followed_by_back(self):
         self.run_check(row(70))  # pace only
         self.clock.t = T0 + 2 * HOUR + 120

@@ -66,10 +66,11 @@ distribution.
   Turn them off with `notify = off`.
 - Claude Code status line: `--statusline` prints the bar numbers as one line (`C 87/88/94  Cx 78/73`)
   and `--json` prints every account's limits. Both read only what the menu last saved, however
-  old, and never check an account themselves, so they spend no quota and return at once. Add to
-  `~/.claude/settings.json` (on Linux the file is `~/.config/argos/claude-usage.1m.py` or
-  `~/.local/share/claude-usage/claude-usage.py`, on Windows
-  `python ~/AppData/Local/claude-usage/claude-usage.py --statusline`):
+  old, and never check an account themselves, so they spend no quota and take about a second.
+  Add to `~/.claude/settings.json` (on Linux the file is `~/.config/argos/claude-usage.1m.py` or
+  `~/.local/share/claude-usage/claude-usage.py`; on Windows it is
+  `~/AppData/Local/claude-usage/claude-usage.py`, run with the `python.exe` next to the
+  `pythonw.exe` of the tray's Startup shortcut, in forward slashes):
 
   ```json
   {

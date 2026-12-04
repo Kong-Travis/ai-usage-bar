@@ -167,14 +167,16 @@ class IdentityService:
         self._max_age = max_age
 
     def detail(self, account: Account) -> str:
+        known = self.cached_detail(account)
+        if not isinstance(account, ClaudeAccount) or not account.is_login:
+            return known
         name = account.cache_key + "-email"
-        if (not isinstance(account, ClaudeAccount) or not account.is_login
-                or self._cache.age(name) < self._max_age):
-            return self.cached_detail(account)
+        if known and self._cache.age(name) < self._max_age:
+            return known
         try:
             email = self._profile.email(account.token())
         except Exception:
-            return self.cached_detail(account)
+            return known
         self._cache.save(name, {"email": email})
         return email
 
