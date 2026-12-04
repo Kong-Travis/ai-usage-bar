@@ -64,6 +64,23 @@ distribution.
   reset ("at this pace it runs out in 3h, resets in 2d"), when it reaches 90% and again at 100%,
   each once per limit period. After such a limit resets, one more says it is available again.
   Turn them off with `notify = off`.
+- Claude Code status line: `--statusline` prints the bar numbers as one line (`C 87/88/94  Cx 78/73`)
+  and `--json` prints every account's limits. Both read only what the menu last saved, however
+  old, and never check an account themselves, so they spend no quota and return at once. Add to
+  `~/.claude/settings.json` (on Linux the file is `~/.config/argos/claude-usage.1m.py` or
+  `~/.local/share/claude-usage/claude-usage.py`, on Windows
+  `python ~/AppData/Local/claude-usage/claude-usage.py --statusline`):
+
+  ```json
+  {
+    "statusLine": {
+      "type": "command",
+      "command": "/usr/bin/python3 ~/.config/swiftbar/claude-usage.1m.py --statusline",
+      "refreshInterval": 60
+    }
+  }
+  ```
+
 - On Linux and Windows a Claude browser login can expire while `claude` is not running; the menu
   then says so, and opening `claude` once renews it.
 - Too many accounts in the bar? Untick "Hiện trên thanh menu" / "Show in the menu bar" under an

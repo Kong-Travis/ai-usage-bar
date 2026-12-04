@@ -88,6 +88,40 @@ def render(name: str, *args: str, plugin: str | None = None, extra_env=None) -> 
             return run_plugin(home, server, *args, extra_env=extra_env, **kw)
 
 
+class CacheOnlyFlags(unittest.TestCase):
+    """--statusline and --json read the cache alone: no probe, no profile or release check,
+    even when every cached entry is stale."""
+
+    def test_they_never_reach_the_network(self):
+        with FakeHome() as home:
+            plans, tag = scenario_two_accounts(home)
+            with FakeServer(plans, latest_tag=tag) as server:
+                # Nothing cached yet: accounts without numbers, still exit 0 with a line.
+                self.assertEqual(run_plugin(home, server, "--statusline"), "T ?  W ?\n")
+                self.assertEqual(server.requests, [])
+
+                menu = run_plugin(home, server)
+                self.assertTrue(server.requests)  # the plain menu does probe
+                cache = os.path.join(home.path, ".cache", "claude-usage")
+                os.remove(os.path.join(cache, "update.json"))
+                old = time.time() - DAY
+                for name in os.listdir(cache):
+                    os.utime(os.path.join(cache, name), (old, old))
+                seen = len(server.requests)
+
+                line = run_plugin(home, server, "--statusline")
+                rows = json.loads(run_plugin(home, server, "--json"))
+                self.assertEqual(len(server.requests), seen)
+
+        self.assertEqual(line, menu.split(" |", 1)[0] + "\n")
+        self.assertEqual(line, "T 0/65/1  W 93/72/50\n")
+        self.assertEqual([(r["short"], r["label"], r["detail"], r["error"]) for r in rows],
+                         [("T", "claude-token", "token", None), ("W", "work", "token", None)])
+        work = rows[1]["usage"]["windows"]
+        self.assertEqual([(w["kind"], w["name"], round(w["pct"])) for w in work],
+                         [("5h", "", 93), ("7d", "", 72), ("7d", "Fable", 50)])
+
+
 class GoldenSwiftBar(unittest.TestCase):
     def check(self, name: str, lang: str = ""):
         got = render(name, extra_env={"CLAUDE_USAGE_LANG": lang} if lang else None)

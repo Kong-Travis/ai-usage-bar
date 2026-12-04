@@ -1,6 +1,7 @@
 """Entry point. Without arguments it prints BitBar output (SwiftBar, Argos)."""
 from __future__ import annotations
 
+import json
 import sys
 from typing import List, Optional
 
@@ -13,10 +14,14 @@ from .tray import TrayBackend, TrayController, TrayNotifier, relaunch
 from .view import COLORS, COMPACT, HIDE_ACCOUNT, LANGUAGE, SHOW_ACCOUNT, Action
 from .xbar import ARGOS, SETTING_FLAGS, SWIFTBAR, XbarRenderer
 
-USAGE = """usage: claude-usage [--force | --update | --check-update | --tray | --lang vi|en |
-                     --show LABEL | --hide LABEL | --compact on|off | --colors on|off]
+USAGE = """usage: claude-usage [--force | --statusline | --json | --update | --check-update | --tray |
+                     --lang vi|en | --show LABEL | --hide LABEL | --compact on|off |
+                     --colors on|off]
   (none)          print the menu for SwiftBar (macOS) or Argos (GNOME)
   --force         probe every account now, ignoring the cache
+  --statusline    print the bar title as one line, from the cache only (e.g. Claude Code's
+                  statusLine); never probes, so it spends no quota
+  --json          print every account's cached limits as JSON; never probes either
   --update        install the latest release over this file
   --check-update  ask GitHub for the latest release now (the menu then offers it)
   --tray          run as a tray icon (Windows, Linux desktops without Argos)
@@ -87,12 +92,16 @@ def xbar_notifier(host: Host) -> Notifier:
     return notify_send_notifier(CliLocator(host.home, host.env, host.os_name == WINDOWS))
 
 
-def print_menu(host: Host) -> None:
-    flavor = ARGOS if "ARGOS_MENU_OPEN" in host.env else SWIFTBAR
+def write_utf8(text: str) -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")  # the menu text is not ASCII
+    sys.stdout.write(text)
+
+
+def print_menu(host: Host) -> None:
+    flavor = ARGOS if "ARGOS_MENU_OPEN" in host.env else SWIFTBAR
     menu = build(host, notifier=xbar_notifier(host)).app.menu()
-    sys.stdout.write(XbarRenderer(host.self_path, flavor).render(menu))
+    write_utf8(XbarRenderer(host.self_path, flavor).render(menu))
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -104,6 +113,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         build(host).app.newer_release(fresh=True)
     elif args == ["--force"]:
         build(host).app.refresh()
+    elif args == ["--statusline"]:
+        write_utf8(build(host).app.statusline() + "\n")
+    elif args == ["--json"]:
+        rows = build(host).app.cached_rows()
+        write_utf8(json.dumps([r.to_dict() for r in rows], indent=2, ensure_ascii=False) + "\n")
     elif args == ["--tray"]:
         run_tray(host)
     elif setting_from_args(args):

@@ -145,3 +145,8 @@ class AccountRow:
     usage: Optional[Usage]
     error: Optional[str]
     provider: str = CLAUDE
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"short": self.short, "label": self.label, "provider": self.provider,
+                "detail": self.detail, "error": self.error,
+                "usage": self.usage.to_dict() if self.usage else None}

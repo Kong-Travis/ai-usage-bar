@@ -10,6 +10,8 @@ import unittest
 
 from claude_usage.app import RunLog, UsageApp, map_parallel
 from claude_usage.domain import AccountRow, TokenAccount, Usage
+from claude_usage.infra import JsonCache
+from claude_usage.usage import IdentityService, UsageService
 from fakes import claude_usage
 
 NOW = 1_700_000_000
@@ -204,6 +206,34 @@ class UsageAppTest(unittest.TestCase):
         app = self.app(accounts=[])
         app.refresh()
         self.assertEqual(self.usage.calls, [])
+
+
+class CachedRowsTest(unittest.TestCase):
+    """--statusline and --json: the cache alone, never a reader (Claude probe, codex, agy)."""
+
+    def test_stale_cache_is_used_as_is_and_nothing_is_read(self):
+        class Login(TokenAccount):
+            is_login = True
+
+        class Raises:
+            def __getattr__(self, name):
+                raise AssertionError("cache-only rows called %s" % name)
+
+        tmp = tempfile.mkdtemp(prefix="cub-cached-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        cache = JsonCache(tmp, FakeClock())
+        work, login = TokenAccount("claude-work", "sk-ant-oat01-W"), Login("claude", "L")
+        cache.save(work.cache_key, USAGE.to_dict())
+        old = NOW - 7 * 86400
+        os.utime(cache.path(work.cache_key), (old, old))
+        app = UsageApp(FakeRegistry([work, login]),
+                       UsageService({"claude": Raises()}, cache, max_age=60),
+                       IdentityService(Raises(), cache, max_age=60), Raises(), Raises(),
+                       Raises(), "1.2.2", alerts=Raises())
+        rows = app.cached_rows()
+        self.assertEqual([(r.label, r.usage, r.error, r.detail) for r in rows],
+                         [("claude-work", USAGE, None, "token"), ("claude", None, None, "")])
+        self.assertEqual(sorted(os.listdir(tmp)), [work.cache_key + ".json"])  # nothing written
 
 
 class RunLogTest(unittest.TestCase):

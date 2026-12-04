@@ -164,6 +164,11 @@ class AccountRow:
     error: Optional[str]
     provider: str = CLAUDE
 
+    def to_dict(self) -> Dict[str, Any]:
+        return {"short": self.short, "label": self.label, "provider": self.provider,
+                "detail": self.detail, "error": self.error,
+                "usage": self.usage.to_dict() if self.usage else None}
+
 
 # ---------- claude_usage/infra.py ----------
 
@@ -1495,6 +1500,10 @@ class UsageService:
         self._cache.save(key, usage.to_dict())
         return usage, None
 
+    def cached(self, account: Account) -> Optional[Usage]:
+        """The last good usage, however old. Never reads, so it spends no quota."""
+        return cached_usage(self._cache.load(account.cache_key))
+
 
 class IdentityService:
     """The text shown after a Claude account's label: its email for a login, "token" for a
@@ -1506,20 +1515,25 @@ class IdentityService:
         self._max_age = max_age
 
     def detail(self, account: Account) -> str:
+        name = account.cache_key + "-email"
+        if (not isinstance(account, ClaudeAccount) or not account.is_login
+                or self._cache.age(name) < self._max_age):
+            return self.cached_detail(account)
+        try:
+            email = self._profile.email(account.token())
+        except Exception:
+            return self.cached_detail(account)
+        self._cache.save(name, {"email": email})
+        return email
+
+    def cached_detail(self, account: Account) -> str:
+        """detail() from the cache alone, however old: never asks the API or reads a token."""
         if not isinstance(account, ClaudeAccount):
             return ""
         if not account.is_login:
             return "token"
-        name = account.cache_key + "-email"
-        cached: Optional[Dict[str, str]] = self._cache.load(name)
-        if cached and self._cache.age(name) < self._max_age:
-            return cached.get("email", "")
-        try:
-            email = self._profile.email(account.token())
-        except Exception:
-            return (cached or {}).get("email", "")
-        self._cache.save(name, {"email": email})
-        return email
+        cached: Optional[Dict[str, str]] = self._cache.load(account.cache_key + "-email")
+        return cached.get("email", "") if isinstance(cached, dict) else ""
 
 
 # ---------- claude_usage/pace.py ----------
@@ -1879,7 +1893,7 @@ import os
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Callable, Iterable, List, Optional, Sequence, TypeVar
+from typing import Callable, Iterable, List, Optional, Sequence, Tuple, TypeVar
 
 
 T = TypeVar("T")
@@ -1934,12 +1948,25 @@ class UsageApp:
         self._version = version
 
     def rows(self, force: bool = False) -> List[AccountRow]:
+        return self._rows(lambda acc: self._usage.usage(acc, force=force), self._identity.detail)
+
+    def cached_rows(self) -> List[AccountRow]:
+        """The rows from the cache alone, however old: no probe, no profile lookup, no cache
+        write, so nothing spends quota (--statusline, --json)."""
+        return self._rows(lambda acc: (self._usage.cached(acc), None), self._identity.cached_detail)
+
+    def statusline(self) -> str:
+        """The bar title from the cache alone, e.g. "C 13/8/1  Cx 78/73"."""
+        return self._presenter.present(self.cached_rows(), None).title
+
+    def _rows(self, usage_of: Callable[[Account], Tuple[Optional[Usage], Optional[str]]],
+              detail_of: Callable[[Account], str]) -> List[AccountRow]:
         accounts = self._registry.accounts()
 
         def read(acc):
-            usage, error = self._usage.usage(acc, force=force)
+            usage, error = usage_of(acc)
             # A provider that reports the email with the usage needs no profile lookup.
-            detail = usage.email if usage and usage.email else self._identity.detail(acc)
+            detail = usage.email if usage and usage.email else detail_of(acc)
             return usage, error, detail
 
         taken: set = set()
@@ -2909,14 +2936,19 @@ class XbarRenderer:
 """Entry point. Without arguments it prints BitBar output (SwiftBar, Argos)."""
 
 
+import json
 import sys
 from typing import List, Optional
 
 
-USAGE = """usage: claude-usage [--force | --update | --check-update | --tray | --lang vi|en |
-                     --show LABEL | --hide LABEL | --compact on|off | --colors on|off]
+USAGE = """usage: claude-usage [--force | --statusline | --json | --update | --check-update | --tray |
+                     --lang vi|en | --show LABEL | --hide LABEL | --compact on|off |
+                     --colors on|off]
   (none)          print the menu for SwiftBar (macOS) or Argos (GNOME)
   --force         probe every account now, ignoring the cache
+  --statusline    print the bar title as one line, from the cache only (e.g. Claude Code's
+                  statusLine); never probes, so it spends no quota
+  --json          print every account's cached limits as JSON; never probes either
   --update        install the latest release over this file
   --check-update  ask GitHub for the latest release now (the menu then offers it)
   --tray          run as a tray icon (Windows, Linux desktops without Argos)
@@ -2987,12 +3019,16 @@ def xbar_notifier(host: Host) -> Notifier:
     return notify_send_notifier(CliLocator(host.home, host.env, host.os_name == WINDOWS))
 
 
-def print_menu(host: Host) -> None:
-    flavor = ARGOS if "ARGOS_MENU_OPEN" in host.env else SWIFTBAR
+def write_utf8(text: str) -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")  # the menu text is not ASCII
+    sys.stdout.write(text)
+
+
+def print_menu(host: Host) -> None:
+    flavor = ARGOS if "ARGOS_MENU_OPEN" in host.env else SWIFTBAR
     menu = build(host, notifier=xbar_notifier(host)).app.menu()
-    sys.stdout.write(XbarRenderer(host.self_path, flavor).render(menu))
+    write_utf8(XbarRenderer(host.self_path, flavor).render(menu))
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -3004,6 +3040,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         build(host).app.newer_release(fresh=True)
     elif args == ["--force"]:
         build(host).app.refresh()
+    elif args == ["--statusline"]:
+        write_utf8(build(host).app.statusline() + "\n")
+    elif args == ["--json"]:
+        rows = build(host).app.cached_rows()
+        write_utf8(json.dumps([r.to_dict() for r in rows], indent=2, ensure_ascii=False) + "\n")
     elif args == ["--tray"]:
         run_tray(host)
     elif setting_from_args(args):

@@ -5,9 +5,9 @@ import os
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Callable, Iterable, List, Optional, Sequence, TypeVar
+from typing import Callable, Iterable, List, Optional, Sequence, Tuple, TypeVar
 
-from .domain import AccountRow, Clock
+from .domain import Account, AccountRow, Clock, Usage
 from .sources import AccountRegistry
 from .updater import ReleaseChecker, is_newer
 from .usage import IdentityService, UsageService
@@ -66,12 +66,25 @@ class UsageApp:
         self._version = version
 
     def rows(self, force: bool = False) -> List[AccountRow]:
+        return self._rows(lambda acc: self._usage.usage(acc, force=force), self._identity.detail)
+
+    def cached_rows(self) -> List[AccountRow]:
+        """The rows from the cache alone, however old: no probe, no profile lookup, no cache
+        write, so nothing spends quota (--statusline, --json)."""
+        return self._rows(lambda acc: (self._usage.cached(acc), None), self._identity.cached_detail)
+
+    def statusline(self) -> str:
+        """The bar title from the cache alone, e.g. "C 13/8/1  Cx 78/73"."""
+        return self._presenter.present(self.cached_rows(), None).title
+
+    def _rows(self, usage_of: Callable[[Account], Tuple[Optional[Usage], Optional[str]]],
+              detail_of: Callable[[Account], str]) -> List[AccountRow]:
         accounts = self._registry.accounts()
 
         def read(acc):
-            usage, error = self._usage.usage(acc, force=force)
+            usage, error = usage_of(acc)
             # A provider that reports the email with the usage needs no profile lookup.
-            detail = usage.email if usage and usage.email else self._identity.detail(acc)
+            detail = usage.email if usage and usage.email else detail_of(acc)
             return usage, error, detail
 
         taken: set = set()

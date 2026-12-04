@@ -152,6 +152,10 @@ class UsageService:
         self._cache.save(key, usage.to_dict())
         return usage, None
 
+    def cached(self, account: Account) -> Optional[Usage]:
+        """The last good usage, however old. Never reads, so it spends no quota."""
+        return cached_usage(self._cache.load(account.cache_key))
+
 
 class IdentityService:
     """The text shown after a Claude account's label: its email for a login, "token" for a
@@ -163,17 +167,22 @@ class IdentityService:
         self._max_age = max_age
 
     def detail(self, account: Account) -> str:
+        name = account.cache_key + "-email"
+        if (not isinstance(account, ClaudeAccount) or not account.is_login
+                or self._cache.age(name) < self._max_age):
+            return self.cached_detail(account)
+        try:
+            email = self._profile.email(account.token())
+        except Exception:
+            return self.cached_detail(account)
+        self._cache.save(name, {"email": email})
+        return email
+
+    def cached_detail(self, account: Account) -> str:
+        """detail() from the cache alone, however old: never asks the API or reads a token."""
         if not isinstance(account, ClaudeAccount):
             return ""
         if not account.is_login:
             return "token"
-        name = account.cache_key + "-email"
-        cached: Optional[Dict[str, str]] = self._cache.load(name)
-        if cached and self._cache.age(name) < self._max_age:
-            return cached.get("email", "")
-        try:
-            email = self._profile.email(account.token())
-        except Exception:
-            return (cached or {}).get("email", "")
-        self._cache.save(name, {"email": email})
-        return email
+        cached: Optional[Dict[str, str]] = self._cache.load(account.cache_key + "-email")
+        return cached.get("email", "") if isinstance(cached, dict) else ""
