@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional
+from typing import Callable, Optional, Sequence
 
-from .domain import Window
+from .domain import CLAUDE, AccountRow, Window
 
 # No projection until this much of the window has passed: the larger of 15 minutes and 10% of
 # the window (30 minutes of a 5-hour window, about 17 hours of a week). Earlier, one burst of
@@ -38,3 +38,36 @@ def project_pace(w: Window, now: float) -> Optional[Pace]:
     rate = w.pct / elapsed  # % per second
     run_out_at = now + (100 - w.pct) / rate
     return Pace(False, run_out_at if run_out_at < w.reset else None, rate * w.seconds)
+
+
+def most_room(rows: Sequence[AccountRow], now: float,
+              pace_of: Callable[[AccountRow, Window], Optional[Pace]]) -> Optional[AccountRow]:
+    """The Claude account with the most room left, None when none has any.
+
+    Each account is ranked by its tightest plan-wide limit: the % it reaches by the reset at
+    the current pace (pace_of), or the % used now while there is no pace yet; a limit that has
+    already reset counts as 0. Lowest wins, ties go to the earlier row. Left out: other
+    providers (Codex, Antigravity), rows without numbers or with an error (old numbers), and
+    accounts with a plan-wide limit used up. Per-model limits (Fable) bound one model, not the
+    account, so they do not count."""
+    best, best_rank = None, None
+    for row in rows:
+        if row.provider != CLAUDE or row.usage is None or row.error:
+            continue
+        pressures = []
+        for w in row.usage.windows:
+            if w.name or w.pct is None:
+                continue
+            if w.reset and w.reset <= now:
+                pressures.append(0.0)
+                continue
+            if w.pct >= 100:
+                break  # used up
+            pace = pace_of(row, w)
+            pressures.append(pace.projected if pace and pace.projected is not None else w.pct)
+        else:
+            if pressures:
+                rank = (max(pressures), max(w.pct or 0 for w in row.usage.windows if not w.name))
+                if best_rank is None or rank < best_rank:
+                    best, best_rank = row, rank
+    return best

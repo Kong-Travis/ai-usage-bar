@@ -115,6 +115,12 @@ class Account(ABC):
         return False
 
     @property
+    def config_dir(self) -> str:
+        """The Claude Code config folder of a browser login, "" when it has none or it is
+        unknown (a setup-token, another provider)."""
+        return ""
+
+    @property
     def cache_key(self) -> str:
         # Claude keys stay unprefixed, so its caches survive the upgrade.
         key = self.identity if self.provider == CLAUDE else self.provider + ":" + self.identity
@@ -168,8 +174,9 @@ class AccountRow:
     usage: Optional[Usage]
     error: Optional[str]
     provider: str = CLAUDE
+    config_dir: str = ""  # Account.config_dir
 
     def to_dict(self) -> Dict[str, Any]:
         return {"short": self.short, "label": self.label, "provider": self.provider,
-                "detail": self.detail, "error": self.error,
+                "detail": self.detail, "error": self.error, "config_dir": self.config_dir,
                 "usage": self.usage.to_dict() if self.usage else None}

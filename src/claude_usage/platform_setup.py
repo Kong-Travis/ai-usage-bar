@@ -79,7 +79,8 @@ def build_claude_sources(host: Host, config: UserConfig, clock: Clock,
         dirs = ConfigDirFinder(host.home, host.env.get("CLAUDE_CONFIG_DIR"), scanner, files)
         cred_files = CredentialsFileSource(dirs, clock, host.os_name == MACOS, tr)
         if host.os_name == MACOS:
-            sources.append(FallbackSource(KeychainSource(Keychain(), clock, tr), cred_files))
+            keychain = KeychainSource(Keychain(), clock, tr, dirs, os.path.join(host.home, ".claude"))
+            sources.append(FallbackSource(keychain, cred_files))
         else:
             sources.append(cred_files)
     sources += [ShellTokenSource(files, scanner), EnvTokenSource(env_readers),

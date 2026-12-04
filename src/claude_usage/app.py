@@ -88,6 +88,10 @@ class UsageApp:
                 return self._presenter.session_line(row)
         return self._presenter.present(rows, None).title
 
+    def most_room(self) -> Optional[AccountRow]:
+        """The Claude account with the most room left, from the cache alone (--best)."""
+        return self._presenter.most_room(self.cached_rows())
+
     def _cached_rows(self, accounts: List[Account]) -> List[AccountRow]:
         return self._rows(accounts, lambda acc: (self._usage.cached(acc), None),
                           self._identity.cached_detail)
@@ -103,7 +107,7 @@ class UsageApp:
 
         taken: set = set()
         return [AccountRow(short_name(acc.label, taken, acc.provider), acc.label, detail, usage,
-                           error, acc.provider)
+                           error, acc.provider, acc.config_dir)
                 for acc, (usage, error, detail) in zip(accounts, self._map(read, accounts))]
 
     def menu(self, force: bool = False) -> Menu:

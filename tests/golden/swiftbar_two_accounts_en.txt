@@ -17,6 +17,7 @@ Fable (weekly): 50%  (resets in 5d 23h)
 At this pace it runs out in ~1d, before the reset | size=11 sfimage=exclamationmark.triangle sfcolor=#b8860b,#ffd60a
 Show in the menu bar | checked=true bash="<SELF>" param1=--hide param2=work terminal=false refresh=true
 ---
+Most room left: T claude-token | color=gray size=11
 Refreshes every 3 minutes | color=gray size=11
 Bar numbers: % used of each limit, in the order above | color=gray size=11
 Version v<VERSION> | color=gray size=11 href=https://github.com/Kong-Travis/ai-usage-bar

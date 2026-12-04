@@ -199,17 +199,23 @@ class Keychain:
 class KeychainAccount(ClaudeAccount):
     is_login = True
 
-    def __init__(self, service: str, keychain: Keychain, clock: Clock, tr: Translator):
+    def __init__(self, service: str, keychain: Keychain, clock: Clock, tr: Translator,
+                 config_dir: str = ""):
         suffix = service[len(KEYCHAIN_SERVICE):].strip("-")
         super().__init__("claude (%s)" % suffix if suffix else "claude")
         self.service = service
         self._keychain = keychain
         self._clock = clock
         self._tr = tr
+        self._config_dir = config_dir
 
     @property
     def identity(self) -> str:
         return self.service
+
+    @property
+    def config_dir(self) -> str:
+        return self._config_dir
 
     def serves(self, session: ClaudeSession) -> bool:
         return not session.token and self.service == keychain_service(session.config_dir)
@@ -221,16 +227,31 @@ class KeychainAccount(ClaudeAccount):
 
 class KeychainSource:
     """Every Claude Code login in the keychain. Unlike the credentials-file fallback, an
-    expired one is kept: the keychain is the real store, so the row shows how to renew it."""
+    expired one is kept: the keychain is the real store, so the row shows how to renew it.
 
-    def __init__(self, keychain: Keychain, clock: Clock, tr: Translator):
+    default_dir: the folder Claude Code uses without CLAUDE_CONFIG_DIR (~/.claude), the home
+    of the unsuffixed item. config_dirs: candidate folders; a suffixed item belongs to the one
+    whose keychain_service() it is, written exactly that way (with or without a final slash).
+    """
+
+    def __init__(self, keychain: Keychain, clock: Clock, tr: Translator,
+                 config_dirs: Callable[[], Iterable[str]] = tuple, default_dir: str = ""):
         self._keychain = keychain
         self._clock = clock
         self._tr = tr
+        self._config_dirs = config_dirs
+        self._default_dir = default_dir
 
     def accounts(self) -> List[Account]:
-        return [KeychainAccount(s, self._keychain, self._clock, self._tr)
-                for s in self._keychain.services(KEYCHAIN_SERVICE)]
+        services = self._keychain.services(KEYCHAIN_SERVICE)
+        dirs = {KEYCHAIN_SERVICE: self._default_dir}
+        if len(services) > 1:
+            for d in self._config_dirs():
+                bare = d.rstrip("/\\") or d
+                for spelling in (bare, bare + os.sep):
+                    dirs.setdefault(keychain_service(spelling), spelling)
+        return [KeychainAccount(s, self._keychain, self._clock, self._tr, dirs.get(s, ""))
+                for s in services]
 
 
 # ---------- credentials files (Linux, Windows, macOS fallback) ----------
@@ -260,7 +281,11 @@ class CredentialsFileAccount(ClaudeAccount):
 
     def serves(self, session: ClaudeSession) -> bool:
         directory = session.config_dir or os.path.join(session.home, ".claude")
-        return not session.token and same_path(os.path.dirname(self.path), directory)
+        return not session.token and same_path(self.config_dir, directory)
+
+    @property
+    def config_dir(self) -> str:
+        return os.path.dirname(self.path)
 
     def oauth(self) -> dict:
         with open(self.path, encoding="utf-8") as f:

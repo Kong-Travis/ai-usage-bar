@@ -16,7 +16,7 @@ from claude_usage.infra import HttpResponse
 from claude_usage.platform_setup import (LINUX, MACOS, WINDOWS, Host, build, build_claude_sources,
                                          detect_os)
 from claude_usage.sources import (ConfTokenSource, CredentialsFileSource, EnvTokenSource, FallbackSource,
-                                  KeychainSource, ShellTokenSource, UserConfig)
+                                  KeychainSource, ShellTokenSource, UserConfig, keychain_service)
 
 P = "anthropic-ratelimit-unified-"
 
@@ -372,6 +372,45 @@ class SessionStatuslineTest(TempHome):
         self.assertEqual(work, "1 42/20  5 giờ: 42%  (reset sau 1 giờ)")
         self.assertEqual(default, "C 11/20  Tuần: 20%  (reset sau 1 ngày)")
         self.assertEqual(other, "C 11/20  1 42/20")
+
+
+class MostRoomFlowTest(SessionStatuslineTest):
+    """The menu's most-room line and --best, from discovery through the cache."""
+
+    def test_the_menu_names_it_and_best_gives_its_folder(self):
+        self.write(".config/claude-usage.conf", "ci = ~/t.txt\n")
+        self.write("t.txt", tok("CI"))
+        self.login(".claude", "DEFAULT")
+        self.login(".claude-work", "WORK")
+        clock = FakeClock()
+        # 5-hour % with 1 of 5 hours left: 95% paces to 119%, past every weekly 20% (23% by
+        # its reset). work and ci then tie on the weekly limit and the earlier row wins.
+        http = PerTokenHttp(clock, {"DEFAULT": "0.95", "WORK": "0.12", tok("CI"): "0.07"})
+        host = self.host(LINUX)
+        menu = build(host, clock=clock, http=http).app.menu()
+        self.assertIn("Còn dư nhiều nhất: W claude (work)", [i.text for i in menu.items])
+        best = build(host, clock=clock, http=http).app.most_room()
+        self.assertEqual(best.config_dir, os.path.join(self.home, ".claude-work"))
+
+    def test_keychain_items_map_back_to_their_folders(self):
+        work = os.path.join(self.home, ".claude-work")
+        os.makedirs(work)
+        keychain = FakeKeychain({"Claude Code-credentials": "DEFAULT",
+                                 keychain_service(work): "WORK",
+                                 keychain_service("/gone"): "GONE"})
+        self.write(".config/claude-usage.conf", "")
+        clock = FakeClock()
+        http = PerTokenHttp(clock, {"DEFAULT": "0.95", "WORK": "0.12", "GONE": "0.5"})
+        with mock.patch.object(platform_setup, "Keychain", return_value=keychain):
+            app = build(self.host(MACOS), clock=clock, http=http).app
+            app.menu()
+            rows = app.cached_rows()
+            best = app.most_room()
+        self.assertEqual({r.label: r.config_dir for r in rows},
+                         {"claude": os.path.join(self.home, ".claude"),
+                          "claude (%s)" % keychain_service(work)[-8:]: work,
+                          "claude (%s)" % keychain_service("/gone")[-8:]: ""})
+        self.assertEqual(best.config_dir, work)
 
 
 if __name__ == "__main__":

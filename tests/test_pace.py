@@ -3,8 +3,9 @@ import srcpath  # noqa: F401  (must come first)
 
 import unittest
 
-from claude_usage.domain import FIVE_HOUR, FIVE_HOUR_SECONDS, WEEK_SECONDS, WEEKLY, Window
-from claude_usage.pace import Pace, project_pace
+from claude_usage.domain import (AGY, CLAUDE, CODEX, FIVE_HOUR, FIVE_HOUR_SECONDS, WEEK_SECONDS,
+                                 WEEKLY, AccountRow, Usage, Window)
+from claude_usage.pace import Pace, most_room, project_pace
 
 NOW = 1_000_000
 H = 3600
@@ -62,6 +63,45 @@ class ProjectPace(unittest.TestCase):
         for name, w in cases.items():
             with self.subTest(name):
                 self.assertIsNone(project_pace(w, NOW))
+
+
+def account(label, five_pct, five_left, week_pct=10.0, fable=None, provider=CLAUDE, error=None):
+    """A row with a 5-hour and a weekly window (weekly: 3 of 7 days gone), and optionally a
+    Fable weekly one."""
+    windows = [Window(FIVE_HOUR, five_pct, NOW + five_left, FIVE_HOUR_SECONDS),
+               Window(WEEKLY, week_pct, NOW + 4 * 86400, WEEK_SECONDS)]
+    if fable is not None:
+        windows.append(Window(WEEKLY, fable, NOW + 4 * 86400, WEEK_SECONDS, "Fable"))
+    return AccountRow(label[0].upper(), label, "", Usage(tuple(windows)), error, provider)
+
+
+def best(rows):
+    found = most_room(rows, NOW, lambda r, w: project_pace(w, NOW))
+    return found.label if found else None
+
+
+class MostRoom(unittest.TestCase):
+    def test_the_pace_outranks_the_percentage_used_now(self):
+        # burst: 30% one hour into the 5-hour window, 120% by the reset at that pace.
+        # steady: 50% four hours in, 62.5% by the reset.
+        self.assertEqual(best([account("burst", 30.0, 4 * H), account("steady", 50.0, H)]),
+                         "steady")
+
+    def test_used_up_accounts_and_other_providers_are_left_out(self):
+        rows = [account("full", 100.0, H), account("weekfull", 5.0, 4 * H, week_pct=100.0),
+                account("codex", 1.0, 4 * H, provider=CODEX), account("agy", 0.0, 4 * H, provider=AGY),
+                account("stale", 1.0, 4 * H, error="HTTP 500"), account("busy", 90.0, H)]
+        self.assertEqual(best(rows), "busy")
+        self.assertIsNone(best(rows[:5]))
+        self.assertIsNone(best([AccountRow("N", "none", "", None, "x")]))
+
+    def test_a_limit_that_already_reset_counts_as_empty(self):
+        self.assertEqual(best([account("low", 20.0, H), account("rolled", 95.0, -60)]), "rolled")
+
+    def test_per_model_limits_do_not_count_and_ties_keep_the_order(self):
+        rows = [account("a", 10.0, 4 * H, fable=100.0), account("b", 10.0, 4 * H, fable=0.0)]
+        self.assertEqual(best(rows), "a")
+        self.assertEqual(best(rows[::-1]), "b")
 
 
 if __name__ == "__main__":

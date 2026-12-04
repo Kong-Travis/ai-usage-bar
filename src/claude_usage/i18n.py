@@ -50,6 +50,8 @@ CATALOG: Dict[str, Dict[str, str]] = {
     "stale_data": {VI: "Số liệu cũ, lần cập nhật vừa rồi bị lỗi",
                    EN: "Old numbers, the last refresh failed"},
     "error_line": {VI: "Lỗi: {error}", EN: "Error: {error}"},
+    # Under the accounts, with two or more Claude accounts. {account}: "W claude (work)".
+    "most_room": {VI: "Còn dư nhiều nhất: {account}", EN: "Most room left: {account}"},
     "refresh_every": {VI: "Cập nhật mỗi 3 phút", EN: "Refreshes every 3 minutes"},
     # What the bar numbers mean, one key per title layout (see Presenter.title).
     "number_order": {VI: "Số trên thanh: % đã dùng của từng hạn mức, theo thứ tự ở trên",

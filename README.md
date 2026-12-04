@@ -89,6 +89,13 @@ distribution.
   Code names after it (`Claude Code-credentials-` plus the first 8 hex digits of the SHA-256 of
   the value as set; no suffix without `CLAUDE_CONFIG_DIR`). When nothing matches it prints the
   whole line.
+- With two or more Claude accounts, a gray line under them names the one with the most room left:
+  the lowest tightest limit at the current pace, leaving out used-up accounts, Codex and
+  Antigravity. `--best` prints that account's config folder from the cache, e.g.
+  `CLAUDE_CONFIG_DIR="$(/usr/bin/python3 ~/.config/swiftbar/claude-usage.1m.py --best)" claude`.
+  It exits 1 when that account is a token, which has no folder. On macOS the default login
+  (`~/.claude`) belongs to plain `claude` only: setting `CLAUDE_CONFIG_DIR`, even to
+  `~/.claude`, makes Claude Code look for another keychain item.
 
 - On Linux and Windows a Claude browser login can expire while `claude` is not running; the menu
   then says so, and opening `claude` once renews it.

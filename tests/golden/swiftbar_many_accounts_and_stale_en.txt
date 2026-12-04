@@ -23,6 +23,7 @@ Old numbers, the last refresh failed | color=gray size=11
 Error: RuntimeError: no rate-limit headers | color=gray size=11
 Show in the menu bar | checked=true bash="<SELF>" param1=--hide param2=claude-b1 terminal=false refresh=true
 ---
+Most room left: A claude-a1 | color=gray size=11
 Refreshes every 3 minutes | color=gray size=11
 Bar numbers: % used of each limit, in the order above | color=gray size=11
 Version v<VERSION> | color=gray size=11 href=https://github.com/Kong-Travis/ai-usage-bar

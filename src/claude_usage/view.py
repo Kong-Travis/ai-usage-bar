@@ -8,7 +8,7 @@ from typing import Iterable, List, Optional, Sequence, Set, Tuple
 from .domain import (AGY, CLAUDE, CODEX, FIVE_HOUR, PROVIDER_NAMES, PROVIDERS, WEEKLY, AccountRow,
                      Clock, Window)
 from .i18n import EN, VI, Translator
-from .pace import project_pace
+from .pace import most_room, project_pace
 
 REFRESH, UPDATE, OPEN, QUIT, LANGUAGE = "refresh", "update", "open", "quit", "language"
 CHECK_UPDATE = "check_update"  # ask GitHub for the latest release now, then redraw
@@ -235,6 +235,10 @@ class Presenter:
                 items.append(MenuItem(PROVIDER_NAMES.get(provider, provider), color=GRAY, size=12,
                                       icon=provider))
             items += self.account_items(r)
+        best = self.most_room(rows) if sum(r.provider == CLAUDE for r in rows) > 1 else None
+        if best:
+            items.append(MenuItem(tr("most_room", account="%s %s" % (best.short, best.label)),
+                                  color=GRAY, size=11))
         items.append(MenuItem(tr("refresh_every"), color=GRAY, size=11))
         if legend:
             items.append(MenuItem(tr(legend), color=GRAY, size=11))
@@ -253,6 +257,11 @@ class Presenter:
         items.append(MenuItem(tr("refresh_now"), action=Action(REFRESH)))
         return Menu(title, self.color(worst), bool(new_tag), worst, tuple(items), compact,
                     self._colored)
+
+    def most_room(self, rows: Sequence[AccountRow]) -> Optional[AccountRow]:
+        """The Claude account with the most room left (pace.most_room)."""
+        now = self._clock.now()
+        return most_room(rows, now, lambda r, w: project_pace(w, now))
 
     def window_name(self, w: Window) -> str:
         """"5 giờ", "Tuần", "Fable (tuần)", "Gemini (5 giờ)"; another cadence keeps the

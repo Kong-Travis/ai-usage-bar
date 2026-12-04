@@ -5,7 +5,7 @@ import json
 import sys
 from typing import List, Optional
 
-from .domain import ClaudeSession
+from .domain import AccountRow, ClaudeSession
 from .i18n import LANGUAGES, Translator, normalize_language
 from .infra import CliLocator
 from .notify import Notifier, macos_notifier, notify_send_notifier
@@ -15,7 +15,7 @@ from .tray import TrayBackend, TrayController, TrayNotifier, relaunch
 from .view import COLORS, COMPACT, HIDE_ACCOUNT, LANGUAGE, SHOW_ACCOUNT, Action
 from .xbar import ARGOS, SETTING_FLAGS, SWIFTBAR, XbarRenderer
 
-USAGE = """usage: claude-usage [--force | --statusline [--session] | --json | --update |
+USAGE = """usage: claude-usage [--force | --statusline [--session] | --json | --best | --update |
                      --check-update | --tray |
                      --lang vi|en | --show LABEL | --hide LABEL | --compact on|off |
                      --colors on|off]
@@ -28,6 +28,8 @@ USAGE = """usage: claude-usage [--force | --statusline [--session] | --json | --
                   CLAUDE_CONFIG_DIR or CLAUDE_CODE_OAUTH_TOKEN) and when its tightest limit
                   resets; the whole line when no account matches. Cache only too
   --json          print every account's cached limits as JSON; never probes either
+  --best          print the config folder of the Claude account with the most room left
+                  (the menu's suggestion), from the cache; exit 1 when it has none (a token)
   --update        install the latest release over this file
   --check-update  ask GitHub for the latest release now (the menu then offers it)
   --tray          run as a tray icon (Windows, Linux desktops without Argos)
@@ -110,6 +112,20 @@ def print_menu(host: Host) -> None:
     write_utf8(XbarRenderer(host.self_path, flavor).render(menu))
 
 
+def print_best(row: Optional[AccountRow]) -> int:
+    """--best: the config folder to start Claude Code with. Without CLAUDE_CONFIG_DIR it is
+    ~/.claude; setting it, even to that folder, makes Claude Code use another keychain item."""
+    if row is None:
+        print("no Claude account with room left", file=sys.stderr)
+        return 1
+    if not row.config_dir:
+        print("%s %s has the most room but no config folder (a token or an unknown keychain "
+              "item)" % (row.short, row.label), file=sys.stderr)
+        return 1
+    write_utf8(row.config_dir + "\n")
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     host = Host.current()
@@ -127,6 +143,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     elif args == ["--json"]:
         rows = build(host).app.cached_rows()
         write_utf8(json.dumps([r.to_dict() for r in rows], indent=2, ensure_ascii=False) + "\n")
+    elif args == ["--best"]:
+        return print_best(build(host).app.most_room())
     elif args == ["--tray"]:
         run_tray(host)
     elif setting_from_args(args):

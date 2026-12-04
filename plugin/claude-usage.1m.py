@@ -133,6 +133,12 @@ class Account(ABC):
         return False
 
     @property
+    def config_dir(self) -> str:
+        """The Claude Code config folder of a browser login, "" when it has none or it is
+        unknown (a setup-token, another provider)."""
+        return ""
+
+    @property
     def cache_key(self) -> str:
         # Claude keys stay unprefixed, so its caches survive the upgrade.
         key = self.identity if self.provider == CLAUDE else self.provider + ":" + self.identity
@@ -186,10 +192,11 @@ class AccountRow:
     usage: Optional[Usage]
     error: Optional[str]
     provider: str = CLAUDE
+    config_dir: str = ""  # Account.config_dir
 
     def to_dict(self) -> Dict[str, Any]:
         return {"short": self.short, "label": self.label, "provider": self.provider,
-                "detail": self.detail, "error": self.error,
+                "detail": self.detail, "error": self.error, "config_dir": self.config_dir,
                 "usage": self.usage.to_dict() if self.usage else None}
 
 
@@ -669,6 +676,8 @@ CATALOG: Dict[str, Dict[str, str]] = {
     "stale_data": {VI: "Số liệu cũ, lần cập nhật vừa rồi bị lỗi",
                    EN: "Old numbers, the last refresh failed"},
     "error_line": {VI: "Lỗi: {error}", EN: "Error: {error}"},
+    # Under the accounts, with two or more Claude accounts. {account}: "W claude (work)".
+    "most_room": {VI: "Còn dư nhiều nhất: {account}", EN: "Most room left: {account}"},
     "refresh_every": {VI: "Cập nhật mỗi 3 phút", EN: "Refreshes every 3 minutes"},
     # What the bar numbers mean, one key per title layout (see Presenter.title).
     "number_order": {VI: "Số trên thanh: % đã dùng của từng hạn mức, theo thứ tự ở trên",
@@ -1036,17 +1045,23 @@ class Keychain:
 class KeychainAccount(ClaudeAccount):
     is_login = True
 
-    def __init__(self, service: str, keychain: Keychain, clock: Clock, tr: Translator):
+    def __init__(self, service: str, keychain: Keychain, clock: Clock, tr: Translator,
+                 config_dir: str = ""):
         suffix = service[len(KEYCHAIN_SERVICE):].strip("-")
         super().__init__("claude (%s)" % suffix if suffix else "claude")
         self.service = service
         self._keychain = keychain
         self._clock = clock
         self._tr = tr
+        self._config_dir = config_dir
 
     @property
     def identity(self) -> str:
         return self.service
+
+    @property
+    def config_dir(self) -> str:
+        return self._config_dir
 
     def serves(self, session: ClaudeSession) -> bool:
         return not session.token and self.service == keychain_service(session.config_dir)
@@ -1058,16 +1073,31 @@ class KeychainAccount(ClaudeAccount):
 
 class KeychainSource:
     """Every Claude Code login in the keychain. Unlike the credentials-file fallback, an
-    expired one is kept: the keychain is the real store, so the row shows how to renew it."""
+    expired one is kept: the keychain is the real store, so the row shows how to renew it.
 
-    def __init__(self, keychain: Keychain, clock: Clock, tr: Translator):
+    default_dir: the folder Claude Code uses without CLAUDE_CONFIG_DIR (~/.claude), the home
+    of the unsuffixed item. config_dirs: candidate folders; a suffixed item belongs to the one
+    whose keychain_service() it is, written exactly that way (with or without a final slash).
+    """
+
+    def __init__(self, keychain: Keychain, clock: Clock, tr: Translator,
+                 config_dirs: Callable[[], Iterable[str]] = tuple, default_dir: str = ""):
         self._keychain = keychain
         self._clock = clock
         self._tr = tr
+        self._config_dirs = config_dirs
+        self._default_dir = default_dir
 
     def accounts(self) -> List[Account]:
-        return [KeychainAccount(s, self._keychain, self._clock, self._tr)
-                for s in self._keychain.services(KEYCHAIN_SERVICE)]
+        services = self._keychain.services(KEYCHAIN_SERVICE)
+        dirs = {KEYCHAIN_SERVICE: self._default_dir}
+        if len(services) > 1:
+            for d in self._config_dirs():
+                bare = d.rstrip("/\\") or d
+                for spelling in (bare, bare + os.sep):
+                    dirs.setdefault(keychain_service(spelling), spelling)
+        return [KeychainAccount(s, self._keychain, self._clock, self._tr, dirs.get(s, ""))
+                for s in services]
 
 
 # ---------- credentials files (Linux, Windows, macOS fallback) ----------
@@ -1097,7 +1127,11 @@ class CredentialsFileAccount(ClaudeAccount):
 
     def serves(self, session: ClaudeSession) -> bool:
         directory = session.config_dir or os.path.join(session.home, ".claude")
-        return not session.token and same_path(os.path.dirname(self.path), directory)
+        return not session.token and same_path(self.config_dir, directory)
+
+    @property
+    def config_dir(self) -> str:
+        return os.path.dirname(self.path)
 
     def oauth(self) -> dict:
         with open(self.path, encoding="utf-8") as f:
@@ -1588,7 +1622,7 @@ class IdentityService:
 
 
 from dataclasses import dataclass
-from typing import Optional
+from typing import Callable, Optional, Sequence
 
 
 # No projection until this much of the window has passed: the larger of 15 minutes and 10% of
@@ -1623,6 +1657,39 @@ def project_pace(w: Window, now: float) -> Optional[Pace]:
     rate = w.pct / elapsed  # % per second
     run_out_at = now + (100 - w.pct) / rate
     return Pace(False, run_out_at if run_out_at < w.reset else None, rate * w.seconds)
+
+
+def most_room(rows: Sequence[AccountRow], now: float,
+              pace_of: Callable[[AccountRow, Window], Optional[Pace]]) -> Optional[AccountRow]:
+    """The Claude account with the most room left, None when none has any.
+
+    Each account is ranked by its tightest plan-wide limit: the % it reaches by the reset at
+    the current pace (pace_of), or the % used now while there is no pace yet; a limit that has
+    already reset counts as 0. Lowest wins, ties go to the earlier row. Left out: other
+    providers (Codex, Antigravity), rows without numbers or with an error (old numbers), and
+    accounts with a plan-wide limit used up. Per-model limits (Fable) bound one model, not the
+    account, so they do not count."""
+    best, best_rank = None, None
+    for row in rows:
+        if row.provider != CLAUDE or row.usage is None or row.error:
+            continue
+        pressures = []
+        for w in row.usage.windows:
+            if w.name or w.pct is None:
+                continue
+            if w.reset and w.reset <= now:
+                pressures.append(0.0)
+                continue
+            if w.pct >= 100:
+                break  # used up
+            pace = pace_of(row, w)
+            pressures.append(pace.projected if pace and pace.projected is not None else w.pct)
+        else:
+            if pressures:
+                rank = (max(pressures), max(w.pct or 0 for w in row.usage.windows if not w.name))
+                if best_rank is None or rank < best_rank:
+                    best, best_rank = row, rank
+    return best
 
 
 # ---------- claude_usage/view.py ----------
@@ -1860,6 +1927,10 @@ class Presenter:
                 items.append(MenuItem(PROVIDER_NAMES.get(provider, provider), color=GRAY, size=12,
                                       icon=provider))
             items += self.account_items(r)
+        best = self.most_room(rows) if sum(r.provider == CLAUDE for r in rows) > 1 else None
+        if best:
+            items.append(MenuItem(tr("most_room", account="%s %s" % (best.short, best.label)),
+                                  color=GRAY, size=11))
         items.append(MenuItem(tr("refresh_every"), color=GRAY, size=11))
         if legend:
             items.append(MenuItem(tr(legend), color=GRAY, size=11))
@@ -1878,6 +1949,11 @@ class Presenter:
         items.append(MenuItem(tr("refresh_now"), action=Action(REFRESH)))
         return Menu(title, self.color(worst), bool(new_tag), worst, tuple(items), compact,
                     self._colored)
+
+    def most_room(self, rows: Sequence[AccountRow]) -> Optional[AccountRow]:
+        """The Claude account with the most room left (pace.most_room)."""
+        now = self._clock.now()
+        return most_room(rows, now, lambda r, w: project_pace(w, now))
 
     def window_name(self, w: Window) -> str:
         """"5 giờ", "Tuần", "Fable (tuần)", "Gemini (5 giờ)"; another cadence keeps the
@@ -2029,6 +2105,10 @@ class UsageApp:
                 return self._presenter.session_line(row)
         return self._presenter.present(rows, None).title
 
+    def most_room(self) -> Optional[AccountRow]:
+        """The Claude account with the most room left, from the cache alone (--best)."""
+        return self._presenter.most_room(self.cached_rows())
+
     def _cached_rows(self, accounts: List[Account]) -> List[AccountRow]:
         return self._rows(accounts, lambda acc: (self._usage.cached(acc), None),
                           self._identity.cached_detail)
@@ -2044,7 +2124,7 @@ class UsageApp:
 
         taken: set = set()
         return [AccountRow(short_name(acc.label, taken, acc.provider), acc.label, detail, usage,
-                           error, acc.provider)
+                           error, acc.provider, acc.config_dir)
                 for acc, (usage, error, detail) in zip(accounts, self._map(read, accounts))]
 
     def menu(self, force: bool = False) -> Menu:
@@ -2598,7 +2678,8 @@ def build_claude_sources(host: Host, config: UserConfig, clock: Clock,
         dirs = ConfigDirFinder(host.home, host.env.get("CLAUDE_CONFIG_DIR"), scanner, files)
         cred_files = CredentialsFileSource(dirs, clock, host.os_name == MACOS, tr)
         if host.os_name == MACOS:
-            sources.append(FallbackSource(KeychainSource(Keychain(), clock, tr), cred_files))
+            keychain = KeychainSource(Keychain(), clock, tr, dirs, os.path.join(host.home, ".claude"))
+            sources.append(FallbackSource(keychain, cred_files))
         else:
             sources.append(cred_files)
     sources += [ShellTokenSource(files, scanner), EnvTokenSource(env_readers),
@@ -3015,7 +3096,7 @@ import sys
 from typing import List, Optional
 
 
-USAGE = """usage: claude-usage [--force | --statusline [--session] | --json | --update |
+USAGE = """usage: claude-usage [--force | --statusline [--session] | --json | --best | --update |
                      --check-update | --tray |
                      --lang vi|en | --show LABEL | --hide LABEL | --compact on|off |
                      --colors on|off]
@@ -3028,6 +3109,8 @@ USAGE = """usage: claude-usage [--force | --statusline [--session] | --json | --
                   CLAUDE_CONFIG_DIR or CLAUDE_CODE_OAUTH_TOKEN) and when its tightest limit
                   resets; the whole line when no account matches. Cache only too
   --json          print every account's cached limits as JSON; never probes either
+  --best          print the config folder of the Claude account with the most room left
+                  (the menu's suggestion), from the cache; exit 1 when it has none (a token)
   --update        install the latest release over this file
   --check-update  ask GitHub for the latest release now (the menu then offers it)
   --tray          run as a tray icon (Windows, Linux desktops without Argos)
@@ -3110,6 +3193,20 @@ def print_menu(host: Host) -> None:
     write_utf8(XbarRenderer(host.self_path, flavor).render(menu))
 
 
+def print_best(row: Optional[AccountRow]) -> int:
+    """--best: the config folder to start Claude Code with. Without CLAUDE_CONFIG_DIR it is
+    ~/.claude; setting it, even to that folder, makes Claude Code use another keychain item."""
+    if row is None:
+        print("no Claude account with room left", file=sys.stderr)
+        return 1
+    if not row.config_dir:
+        print("%s %s has the most room but no config folder (a token or an unknown keychain "
+              "item)" % (row.short, row.label), file=sys.stderr)
+        return 1
+    write_utf8(row.config_dir + "\n")
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     host = Host.current()
@@ -3127,6 +3224,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     elif args == ["--json"]:
         rows = build(host).app.cached_rows()
         write_utf8(json.dumps([r.to_dict() for r in rows], indent=2, ensure_ascii=False) + "\n")
+    elif args == ["--best"]:
+        return print_best(build(host).app.most_room())
     elif args == ["--tray"]:
         run_tray(host)
     elif setting_from_args(args):
