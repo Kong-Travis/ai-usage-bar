@@ -157,6 +157,66 @@ class PaceAlerts(Base):
         ])
 
 
+class BackAlerts(Base):
+    """After a crit or full alert's reset, the next fresh look says the limit is back."""
+
+    def test_a_used_up_limit_says_once_that_it_is_back(self):
+        self.run_check(row(100, reset=T0 + HOUR))
+        self.clock.t = T0 + HOUR + 60
+        # Numbers cached before the reset are old: wait for fresh ones.
+        self.assertEqual(self.run_check(row(100, reset=T0 + HOUR)), [])
+        self.clock.t = T0 + HOUR + 180
+        self.assertEqual(self.run_check(row(0, reset=T0 + 6 * HOUR)),
+                         [("Claude Code", "C claude, 5h: available again (now 0%)")])
+        self.assertEqual(self.run_check(row(3, reset=T0 + 6 * HOUR)), [])
+        self.assertEqual(self.cache.load(NOTIFY_CACHE_NAME), {})
+
+    def test_a_limit_past_crit_is_back_too(self):
+        self.run_check(row(92, reset=T0 + HOUR))
+        self.clock.t = T0 + HOUR + 120
+        self.assertEqual(len(self.run_check(row(1, reset=T0 + 6 * HOUR))), 1)
+
+    def test_a_pace_warning_alone_is_not_followed_by_back(self):
+        self.run_check(row(70))  # pace only
+        self.clock.t = T0 + 2 * HOUR + 120
+        self.assertEqual(self.run_check(row(1, reset=T0 + 7 * HOUR)), [])
+
+    def test_the_reset_moving_a_little_is_not_a_new_period(self):
+        self.run_check(row(100, reset=T0 + HOUR))
+        self.clock.t = T0 + HOUR + 10
+        self.assertEqual(self.run_check(row(50, reset=T0 + HOUR + 30)), [])
+
+    def test_still_past_crit_in_the_new_period_is_a_crit_alert_not_back(self):
+        self.run_check(row(100, reset=T0 + HOUR))
+        self.clock.t = T0 + HOUR + 120
+        self.assertEqual(self.run_check(row(95, reset=T0 + 6 * HOUR)),
+                         [("Claude Code", "C claude, 5h: 95% used, resets in 298m")])
+
+    def test_no_burst_after_sleeping_through_the_resets(self):
+        self.run_check(row(100, reset=T0 + HOUR, weekly=95),
+                       row(100, label="codex", provider=CODEX, short="Cx", reset=T0 + HOUR))
+        self.clock.t = T0 + 3 * HOUR  # resets over an hour ago
+        self.assertEqual(self.run_check(row(0, reset=T0 + 7 * HOUR),
+                                        row(0, label="codex", provider=CODEX, short="Cx",
+                                            reset=T0 + 7 * HOUR)), [])
+
+    def test_old_or_odd_cache_entries_never_say_back(self):
+        entry = {"reset": T0 - 600, "at": T0 - 9000}
+        self.cache.save(NOTIFY_CACHE_NAME, {
+            "not a key": entry,
+            json.dumps(["claude", "gone", "5h", "", "full"]): entry,  # an account removed since
+            json.dumps(["claude", "claude", "5h", "", "crit"]): {"reset": 0, "at": T0 - 60},
+            json.dumps(["claude", "claude", "7d", "", "crit"]): {"reset": T0 - 7200, "at": T0 - 9000},
+        })
+        self.assertEqual(self.run_check(row(1, reset=T0 + 4 * HOUR)), [])
+
+    def test_vietnamese_text(self):
+        self.run_check(row(100, reset=T0 + HOUR))
+        self.clock.t = T0 + HOUR + 120
+        self.assertEqual(self.run_check(row(4, reset=T0 + 6 * HOUR), lang="vi"),
+                         [("Claude Code", "C claude, 5h: đã dùng lại được (hiện 4%)")])
+
+
 class Memory(Base):
     def test_past_periods_are_pruned_from_the_cache(self):
         self.run_check(row(92, reset=T0 + HOUR))

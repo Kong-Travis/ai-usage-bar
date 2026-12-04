@@ -1969,7 +1969,8 @@ class UsageApp:
 
 # ---------- claude_usage/notify.py ----------
 
-"""Desktop notifications when a usage limit is on pace to run out, gets close or runs out.
+"""Desktop notifications when a usage limit is on pace to run out, gets close or runs out, and
+when a limit that got close is available again after its reset.
 
 LimitAlerts decides when to alert (once per level and limit period, remembered in the JSON
 cache, because SwiftBar and Argos start a fresh process every minute). A Notifier only shows
@@ -1997,6 +1998,8 @@ NOTIFY_FORGET_SECONDS = 8 * 86400
 NOTIFY_PACE, NOTIFY_CRIT, NOTIFY_FULL = "pace", "crit", "full"
 # Lowest first: an alert also stands for every level below it in the same period.
 NOTIFY_LEVELS = (NOTIFY_PACE, NOTIFY_CRIT, NOTIFY_FULL)
+# Not a stored level: the message after a crit or full alert's period has reset.
+NOTIFY_BACK = "back"
 
 NOTIFY_TEXT = {
     # {left}: "sau 3 giờ" / "in 3h" (Presenter.time_left).
@@ -2007,6 +2010,8 @@ NOTIFY_TEXT = {
     "notify_full": {VI: "{account}, {window}: đã hết hạn mức",
                     EN: "{account}, {window}: limit reached"},
     "notify_reset": {VI: ", reset {left}", EN: ", resets {left}"},
+    "notify_back": {VI: "{account}, {window}: đã dùng lại được (hiện {pct}%)",
+                    EN: "{account}, {window}: available again (now {pct}%)"},
 }
 
 
@@ -2085,7 +2090,9 @@ class LimitAlerts:
     warning), once when it reaches `crit` percent and once more when it is used up.
 
     An alert is remembered per account, limit and level until its period resets, so the next
-    period alerts again. Rows with an error are skipped: their numbers are old.
+    period alerts again. After a crit or full alert's reset, the first fresh numbers of the new
+    period say once that the limit is available again; an alert whose reset is over
+    NOTIFY_SAME_PERIOD_SECONDS old by then (a computer asleep through it) is dropped silently. Rows with an error are skipped: their numbers are old.
     time_left: epoch -> "in 1h 10m" (Presenter.time_left). window_name: Window -> "5-hour"
     (Presenter.window_name).
     """
@@ -2130,6 +2137,8 @@ class LimitAlerts:
             return None  # no such limit, or numbers from a period that has already ended
         keys = {level: json.dumps([row.provider, row.label, w.kind, w.name, level])
                 for level in NOTIFY_LEVELS}
+        if self._back(w, now, keys, sent):
+            return self._message(row, w, NOTIFY_BACK, now)
         if not w.reset:  # no reset to tell periods apart: below the level again starts anew
             for level, threshold in ((NOTIFY_CRIT, self._crit), (NOTIFY_FULL, 100.0)):
                 if w.pct < threshold:
@@ -2143,6 +2152,21 @@ class LimitAlerts:
         for lower in NOTIFY_LEVELS[:NOTIFY_LEVELS.index(level) + 1]:
             sent[keys[lower]] = record
         return self._message(row, w, level, now)
+
+    def _back(self, w: Window, now: int, keys: Mapping[str, str],
+              sent: Dict[str, Dict[str, int]]) -> bool:
+        """Whether w is the first fresh look at a limit whose crit or full alert's period has
+        since reset. Forgets that period's alerts, so it is said once."""
+        assert w.pct is not None
+        if not w.reset or w.pct >= self._crit:  # still close: the crit alert speaks instead
+            return False
+        old = [k for k in keys.values()
+               if k in sent and not self._same_period(sent[k], w.reset)]
+        if not any(k != keys[NOTIFY_PACE] and 0 < sent[k]["reset"] <= now for k in old):
+            return False
+        for k in old:
+            del sent[k]
+        return True
 
     def _level(self, w: Window, now: int) -> Optional[str]:
         assert w.pct is not None
@@ -2173,6 +2197,10 @@ class LimitAlerts:
         tr = self._tr
         account = "%s %s" % (row.short, row.label)
         window = self._window_name(w)
+        title = PROVIDER_NAMES.get(row.provider, row.provider)
+        if level == NOTIFY_BACK:
+            return title, tr("notify_back", account=account, window=window,
+                             pct="%d" % round(w.pct or 0))
         if level == NOTIFY_FULL:
             body = tr("notify_full", account=account, window=window)
         elif level == NOTIFY_PACE:
@@ -2184,7 +2212,7 @@ class LimitAlerts:
             body = tr("notify_crit", account=account, window=window, pct="%d" % round(w.pct))
         if w.reset:
             body += tr("notify_reset", left=self._time_left(w.reset))
-        return PROVIDER_NAMES.get(row.provider, row.provider), body
+        return title, body
 
 
 # ---------- claude_usage/codex.py ----------
