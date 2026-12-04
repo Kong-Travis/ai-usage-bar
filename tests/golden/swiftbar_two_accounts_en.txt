@@ -11,9 +11,9 @@ Show in the menu bar | checked=true bash="<SELF>" param1=--hide param2=claude-to
 W: work - token | size=13
 5-hour: 93%  (resets in 45m)
 At this pace it runs out in ~20m, before the reset | size=11 sfimage=exclamationmark.triangle sfcolor=#c93400,#ff9f0a
-Weekly: 72%  (resets in 6d)
-At this pace it runs out in ~9h 20m, before the reset | size=11 sfimage=exclamationmark.triangle sfcolor=#b8860b,#ffd60a
-Fable (weekly): 50%  (resets in 6d)
+Weekly: 72%  (resets in 5d 23h)
+At this pace it runs out in ~9h 32m, before the reset | size=11 sfimage=exclamationmark.triangle sfcolor=#b8860b,#ffd60a
+Fable (weekly): 50%  (resets in 5d 23h)
 At this pace it runs out in ~1d, before the reset | size=11 sfimage=exclamationmark.triangle sfcolor=#b8860b,#ffd60a
 Show in the menu bar | checked=true bash="<SELF>" param1=--hide param2=work terminal=false refresh=true
 ---

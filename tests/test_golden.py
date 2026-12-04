@@ -26,8 +26,10 @@ def scenario_two_accounts(home: FakeHome):
     return {
         tok("TOKEN"): Plan({"5h": (0.0, 2 * HOUR + 15 * 60), "7d": (0.65, 2 * DAY + 21 * HOUR),
                             "7d_oi": (0.01, 2 * DAY + 21 * HOUR)}),
-        tok("WORK"): Plan({"5h": (0.93, 45 * 60), "7d": (0.72, 6 * DAY), "7d_oi": (0.5, 6 * DAY)},
-                          status=429),
+        # The weekly reset is not a whole day away: with exactly one day gone, 72% runs out in
+        # exactly 9h 20m, and a slow run then rounds the run-out warning up to 9h 21m.
+        tok("WORK"): Plan({"5h": (0.93, 45 * 60), "7d": (0.72, 6 * DAY - 30 * 60),
+                           "7d_oi": (0.5, 6 * DAY - 30 * 60)}, status=429),
     }, "v1.2.2"
 
 

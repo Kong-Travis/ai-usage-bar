@@ -11,9 +11,9 @@ Hiện trên thanh menu | checked=true bash="<SELF>" param1=--hide param2=claude
 W: work - token | size=13
 5 giờ: 93%  (reset sau 45 phút)
 Theo đà này sẽ hết sau ~20 phút, trước khi reset | size=11 sfimage=exclamationmark.triangle sfcolor=#c93400,#ff9f0a
-Tuần: 72%  (reset sau 6 ngày)
-Theo đà này sẽ hết sau ~9 giờ 20 phút, trước khi reset | size=11 sfimage=exclamationmark.triangle sfcolor=#b8860b,#ffd60a
-Fable (tuần): 50%  (reset sau 6 ngày)
+Tuần: 72%  (reset sau 5 ngày 23 giờ)
+Theo đà này sẽ hết sau ~9 giờ 32 phút, trước khi reset | size=11 sfimage=exclamationmark.triangle sfcolor=#b8860b,#ffd60a
+Fable (tuần): 50%  (reset sau 5 ngày 23 giờ)
 Theo đà này sẽ hết sau ~1 ngày, trước khi reset | size=11 sfimage=exclamationmark.triangle sfcolor=#b8860b,#ffd60a
 Hiện trên thanh menu | checked=true bash="<SELF>" param1=--hide param2=work terminal=false refresh=true
 ---
