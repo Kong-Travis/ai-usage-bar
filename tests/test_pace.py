@@ -65,6 +65,76 @@ class ProjectPace(unittest.TestCase):
                 self.assertIsNone(project_pace(w, NOW))
 
 
+M = 60
+
+
+def week(pct, elapsed):
+    return Window(WEEKLY, pct, NOW + WEEK_SECONDS - elapsed, WEEK_SECONDS)
+
+
+def runs_out(w, samples=()):
+    p = project_pace(w, NOW, samples)
+    return p is not None and p.run_out_at is not None
+
+
+class RecentPace(unittest.TestCase):
+    """History samples (minutes ago, %), the current reading included as the newest."""
+
+    @staticmethod
+    def samples(*points):
+        return [(NOW - ago * M, pct) for ago, pct in points]
+
+    def test_burst_then_idle_stops_warning(self):
+        # 70% after 3 of 5 hours: the average (23%/h) runs out in 1.3h, before the reset in
+        # 2h; nothing was used in the last 85 minutes, so the recent rate never runs out.
+        w = five(70.0, 2 * H)
+        self.assertTrue(runs_out(w))
+        p = project_pace(w, NOW, self.samples((85, 70.0), (45, 70.0), (0, 70.0)))
+        self.assertEqual(p, Pace(False, None, 70.0))
+
+    def test_idle_then_burst_warns(self):
+        # 50% after 3 hours projects to 83% on average, but 40% went in the last 75 minutes:
+        # 32%/h runs out in about 1h 34m, before the reset in 2h.
+        w = five(50.0, 2 * H)
+        self.assertFalse(runs_out(w))
+        p = project_pace(w, NOW, self.samples((75, 10.0), (40, 30.0), (0, 50.0)))
+        self.assertAlmostEqual(p.run_out_at, NOW + 50 / 32 * H)
+
+    def test_too_few_or_too_close_samples_fall_back_to_the_average(self):
+        w = five(70.0, 2 * H)
+        average = project_pace(w, NOW)
+        for name, points in {"two samples": ((85, 70.0), (0, 70.0)),
+                             "50 minutes": ((50, 70.0), (25, 70.0), (0, 70.0)),
+                             "older than 90 minutes": ((120, 70.0), (100, 70.0), (0, 70.0))}.items():
+            with self.subTest(name):
+                self.assertEqual(project_pace(w, NOW, self.samples(*points)), average)
+
+    def test_one_busy_hour_of_a_week_does_not_warn(self):
+        # Day 2 of the week at 20%, +1.5% in the last hour. Held for 5 days that would run
+        # out in 53h; it holds for 5 hours, then the average does: about 75% by the reset.
+        w = week(20.0, 2 * 86400)
+        p = project_pace(w, NOW, self.samples((60, 18.5), (30, 19.2), (0, 20.0)))
+        self.assertIsNone(p.run_out_at)
+        self.assertAlmostEqual(p.projected, 20 + 1.5 * 5 + 20 / 48 * (5 * 24 - 5))
+
+    def test_a_burst_late_in_the_week_warns(self):
+        # 2 days left at 60%, +10% in the last hour: out in 4 hours.
+        w = week(60.0, 5 * 86400)
+        self.assertFalse(runs_out(w))
+        p = project_pace(w, NOW, self.samples((60, 50.0), (30, 55.0), (0, 60.0)))
+        self.assertAlmostEqual(p.run_out_at, NOW + 4 * H)
+
+    def test_early_in_a_week_only_the_near_term_counts(self):
+        # 2 hours into the week there is no average yet; a burst that runs out within the
+        # horizon still warns, an idle hour does not.
+        w = week(30.0, 2 * H)
+        self.assertIsNone(project_pace(w, NOW))
+        self.assertAlmostEqual(project_pace(w, NOW, self.samples((60, 10.0), (30, 20.0), (0, 30.0))).run_out_at,
+                               NOW + 3.5 * H)
+        self.assertEqual(project_pace(w, NOW, self.samples((60, 30.0), (30, 30.0), (0, 30.0))),
+                         Pace(False, None, 30.0))
+
+
 def account(label, five_pct, five_left, week_pct=10.0, fable=None, provider=CLAUDE, error=None):
     """A row with a 5-hour and a weekly window (weekly: 3 of 7 days gone), and optionally a
     Fable weekly one."""

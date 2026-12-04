@@ -413,5 +413,49 @@ class MostRoomFlowTest(SessionStatuslineTest):
         self.assertEqual(best.config_dir, work)
 
 
+class HistoryPaceFlowTest(SessionStatuslineTest):
+    """The recent rate from the history reaches both the menu warning and the notification."""
+
+    def test_a_burst_in_the_history_warns_in_the_menu_and_notifies(self):
+        self.write(".config/claude-usage.conf", "keychain = off\nci = ~/t.txt\n")
+        self.write("t.txt", tok("CI"))
+        clock = FakeClock()
+        # 80% after 4 of 5 hours: on average it lasts exactly until the reset in 1h.
+        http = PerTokenHttp(clock, {tok("CI"): "0.8"})
+        host = self.host(LINUX)
+
+        class Recorder:
+            def __init__(self):
+                self.sent = []
+
+            def notify(self, title, body):
+                self.sent.append(body)
+
+        quiet = Recorder()
+        menu = build(host, clock=clock, http=http, notifier=quiet).app.menu()
+        self.assertFalse(any("Theo đà này" in i.text for i in menu.items))
+        self.assertEqual(quiet.sent, [])
+
+        # Earlier probes of this period: 20% 80 minutes ago, 50% 40 minutes ago. Probed again
+        # 200 s later, the rate is 60% in 83 minutes, so the last 20% go in about 28 minutes.
+        key = build(host, clock=clock, http=http).app.cached_rows()[0].key
+        now = int(clock.now())
+        with open(os.path.join(self.home, ".cache", "claude-usage", "history.jsonl"), "a") as f:
+            for ago, pct in ((80, 20.0), (40, 50.0)):
+                f.write(json.dumps({"t": now - ago * 60, "key": key, "kind": "5h", "name": "",
+                                    "pct": pct, "reset": now + 3600}) + "\n")
+        clock.t += 200  # past the cache: probe again (still 80%)
+        loud = Recorder()
+        menu = build(host, clock=clock, http=http, notifier=loud).app.menu()
+        self.assertIn("Theo đà này sẽ hết sau ~28 phút, trước khi reset", [i.text for i in menu.items])
+        self.assertEqual(len(loud.sent), 1)
+        self.assertIn("5 giờ: theo đà này sẽ hết sau 28 phút", loud.sent[0])
+        # --history lists every probe with the account's label.
+        services = build(host, clock=clock, http=http)
+        csv_rows = services.history.csv(services.app.labels()).splitlines()
+        self.assertEqual(len(csv_rows), 1 + 2 + 2 * 2)  # header, the two written, two probes x 2
+        self.assertTrue(all(",ci," in r for r in csv_rows[1:]))
+
+
 if __name__ == "__main__":
     unittest.main()

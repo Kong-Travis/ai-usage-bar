@@ -1,0 +1,149 @@
+"""Local usage history: every probe's numbers, one JSON line per limit, in
+~/.cache/claude-usage/history.jsonl. It gives pace the recent rate (pace.recent_rate) and
+--history its CSV. Best effort throughout: history that cannot be read or written never
+breaks the menu.
+
+Several processes write at once (SwiftBar's run every minute, the tray, --force), so each
+line goes out in one os.write on an O_APPEND descriptor, which the OS never interleaves. The
+file is trimmed to HISTORY_KEEP_SECONDS once its first line is HISTORY_TRIM_AFTER_SECONDS
+old, or once it outgrows HISTORY_MAX_BYTES (a bad first line, a clock set back). A line
+another process appends during a trim can be lost, which costs one sample.
+"""
+from __future__ import annotations
+
+import csv
+import io
+import json
+import os
+import time
+from typing import Any, Dict, List, Mapping, Optional, Tuple
+
+from .domain import SAME_PERIOD_SECONDS, Clock, Usage, Window
+from .pace import Pace, Sample, project_pace
+
+HISTORY_FILE = "history.jsonl"
+HISTORY_KEEP_SECONDS = 8 * 86400
+HISTORY_TRIM_AFTER_SECONDS = 9 * 86400
+HISTORY_MAX_BYTES = 16 * 1024 * 1024
+# Pace reads only the end of the file: far more than 90 minutes of samples for a dozen accounts.
+HISTORY_TAIL_BYTES = 512 * 1024
+HISTORY_CSV_COLUMNS = ("time", "account", "key", "kind", "name", "pct", "reset")
+
+# Lines of one window: (key, kind, name) -> [(t, pct, reset)].
+Series = Dict[Tuple[str, str, str], List[Tuple[float, float, int]]]
+
+
+class UsageHistory:
+    def __init__(self, directory: str, clock: Clock):
+        self.path = os.path.join(directory, HISTORY_FILE)
+        self._clock = clock
+        self._series: Optional[Series] = None
+
+    def record(self, key: str, usage: Usage) -> None:
+        """Append one line per limit of a fresh probe (cache_key key)."""
+        now = int(self._clock.now())
+        lines = [json.dumps({"t": now, "key": key, "kind": w.kind, "name": w.name,
+                             "pct": w.pct, "reset": w.reset}, separators=(",", ":")) + "\n"
+                 for w in usage.windows if w.pct is not None]
+        self._series = None  # read again with this probe in it
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
+            fd = os.open(self.path, flags, 0o600)
+            try:
+                for line in lines:
+                    os.write(fd, line.encode("utf-8"))
+            finally:
+                os.close(fd)
+            self._trim(now)
+        except OSError:
+            pass
+
+    def samples(self, key: str, w: Window) -> List[Sample]:
+        """(t, pct) of window w of account key in w's period, oldest first."""
+        if self._series is None:
+            self._series = self._load_tail()
+        return sorted((t, pct) for t, pct, reset in self._series.get((key, w.kind, w.name), ())
+                      if abs(reset - w.reset) < SAME_PERIOD_SECONDS)
+
+    def pace(self, key: str, w: Window) -> Optional[Pace]:
+        """project_pace with this window's history: the pace the menu, the notifications and
+        the most-room suggestion all use."""
+        return project_pace(w, self._clock.now(), self.samples(key, w))
+
+    def records(self) -> List[Dict[str, Any]]:
+        """Every line still on disk, oldest first; unreadable lines are skipped."""
+        try:
+            with open(self.path, "rb") as f:
+                return parse_history_lines(f.read())
+        except OSError:
+            return []
+
+    def csv(self, labels: Mapping[str, str]) -> str:
+        """--history: one CSV row per line, with local times and the account label (labels:
+        cache_key -> label) when the account is still around."""
+        out = io.StringIO()
+        writer = csv.writer(out, lineterminator="\n")
+        writer.writerow(HISTORY_CSV_COLUMNS)
+        for r in self.records():
+            writer.writerow([local_time(r["t"]), labels.get(r["key"], ""), r["key"], r["kind"],
+                             r["name"], r["pct"], local_time(r["reset"]) if r["reset"] else ""])
+        return out.getvalue()
+
+    def _load_tail(self) -> Series:
+        series: Series = {}
+        try:
+            with open(self.path, "rb") as f:
+                size = f.seek(0, os.SEEK_END)
+                f.seek(max(0, size - HISTORY_TAIL_BYTES))
+                data = f.read()
+        except OSError:
+            return series
+        if size > HISTORY_TAIL_BYTES:
+            data = data[data.find(b"\n") + 1:]  # the first line is cut
+        for r in parse_history_lines(data):
+            series.setdefault((r["key"], r["kind"], r["name"]), []).append(
+                (r["t"], r["pct"], r["reset"]))
+        return series
+
+    def _trim(self, now: int) -> None:
+        with open(self.path, "rb") as f:
+            first = parse_history_lines(f.readline())
+            size = os.fstat(f.fileno()).st_size
+        old = not first or first[0]["t"] < now - HISTORY_TRIM_AFTER_SECONDS
+        if not old and size <= HISTORY_MAX_BYTES:
+            return
+        with open(self.path, "rb") as f:
+            kept = [r for r in parse_history_lines(f.read())
+                    if now - HISTORY_KEEP_SECONDS <= r["t"] <= now + SAME_PERIOD_SECONDS]
+        text = "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in kept)
+        while len(text) > HISTORY_MAX_BYTES // 2:  # still too big: keep the newer half
+            text = text[text.find("\n", len(text) // 2) + 1:]
+        tmp = self.path + ".%d.tmp" % os.getpid()
+        try:
+            with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+            os.replace(tmp, self.path)
+        except OSError:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
+def parse_history_lines(data: bytes) -> List[Dict[str, Any]]:
+    """The valid lines of history.jsonl, as written by UsageHistory.record."""
+    out = []
+    for line in data.decode("utf-8", "replace").splitlines():
+        try:
+            r = json.loads(line)
+            out.append({"t": int(r["t"]), "key": str(r["key"]), "kind": str(r["kind"]),
+                        "name": str(r.get("name") or ""), "pct": float(r["pct"]),
+                        "reset": int(r.get("reset") or 0)})
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return out
+
+
+def local_time(epoch: float) -> str:
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(epoch))

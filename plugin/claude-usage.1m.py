@@ -41,6 +41,10 @@ CLAUDE, CODEX, AGY = "claude", "codex", "agy"
 PROVIDERS = (CLAUDE, CODEX, AGY)  # menu order
 PROVIDER_NAMES = {CLAUDE: "Claude Code", CODEX: "Codex", AGY: "Antigravity"}
 
+# Resets reported within this many seconds of each other belong to the same limit period
+# (a reset time computed from "resets in N seconds" moves a little on every probe).
+SAME_PERIOD_SECONDS = 3600
+
 # Window kinds every provider shares. Anything else is shown under its own name.
 FIVE_HOUR, WEEKLY = "5h", "7d"
 FIVE_HOUR_SECONDS, WEEK_SECONDS = 5 * 3600, 7 * 86400
@@ -193,9 +197,11 @@ class AccountRow:
     error: Optional[str]
     provider: str = CLAUDE
     config_dir: str = ""  # Account.config_dir
+    key: str = ""  # Account.cache_key: the account in the cache and the history
 
     def to_dict(self) -> Dict[str, Any]:
         return {"short": self.short, "label": self.label, "provider": self.provider,
+                "key": self.key,
                 "detail": self.detail, "error": self.error, "config_dir": self.config_dir,
                 "usage": self.usage.to_dict() if self.usage else None}
 
@@ -1433,7 +1439,7 @@ of every provider's usage."""
 
 import json
 import re
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 
 OAUTH_BETA = "oauth-2025-04-20"
@@ -1559,12 +1565,15 @@ def cached_usage(d: object) -> Optional[Usage]:
 
 class UsageService:
     """Usage of an account, read by its provider's reader at most every max_age seconds. On
-    failure it falls back to the last good result and reports the error alongside."""
+    failure it falls back to the last good result and reports the error alongside. Every
+    fresh read is also recorded (history: UsageHistory.record); cached reads are not."""
 
-    def __init__(self, readers: Mapping[str, UsageReader], cache: JsonCache, max_age: float):
+    def __init__(self, readers: Mapping[str, UsageReader], cache: JsonCache, max_age: float,
+                 history: Callable[[str, Usage], None] = lambda key, usage: None):
         self._readers = readers
         self._cache = cache
         self._max_age = max_age
+        self._history = history
 
     def usage(self, account: Account, force: bool = False) -> Tuple[Optional[Usage], Optional[str]]:
         key = account.cache_key
@@ -1576,6 +1585,7 @@ class UsageService:
         except Exception as e:
             return cached_usage(self._cache.load(key)), describe_error(e)
         self._cache.save(key, usage.to_dict())
+        self._history(key, usage)
         return usage, None
 
     def cached(self, account: Account) -> Optional[Usage]:
@@ -1622,7 +1632,7 @@ class IdentityService:
 
 
 from dataclasses import dataclass
-from typing import Callable, Optional, Sequence
+from typing import Callable, Optional, Sequence, Tuple
 
 
 # No projection until this much of the window has passed: the larger of 15 minutes and 10% of
@@ -1631,6 +1641,17 @@ from typing import Callable, Optional, Sequence
 # would warn about nothing; a week also needs most of a day before nights and idle hours count.
 PACE_MIN_ELAPSED_SECONDS = 15 * 60
 PACE_MIN_ELAPSED_SHARE = 0.10
+# The recent rate: the change over the samples of the last PACE_RECENT_SECONDS, once they are
+# at least PACE_RECENT_MIN_SAMPLES (the current one included) spanning PACE_RECENT_MIN_SPAN.
+# It is trusted for the next PACE_RECENT_HORIZON only; after that the window's own average
+# holds, so one busy hour of a weekly window is not projected over the nights ahead.
+PACE_RECENT_SECONDS = 90 * 60
+PACE_RECENT_MIN_SPAN = 60 * 60
+PACE_RECENT_MIN_SAMPLES = 3
+PACE_RECENT_HORIZON = 5 * 3600
+
+# (epoch, % used) of one window in its current period, oldest first.
+Sample = Tuple[float, float]
 
 
 @dataclass(frozen=True)
@@ -1644,19 +1665,55 @@ class Pace:
     projected: Optional[float] = None
 
 
-def project_pace(w: Window, now: float) -> Optional[Pace]:
+def project_pace(w: Window, now: float, samples: Sequence[Sample] = ()) -> Optional[Pace]:
     """The pace of window w at time now, or None when the data cannot tell: no percentage,
-    unknown reset or length, a window that has already rolled over, or too little elapsed."""
+    unknown reset or length, a window that has already rolled over, or too little elapsed
+    and too few recent samples.
+
+    samples: the window's earlier readings in this period (UsageHistory). With enough recent
+    ones, the recent rate drives the next PACE_RECENT_HORIZON and the average the rest, so a
+    burst that has stopped no longer warns and one that has just started does."""
     if w.pct is None or not w.reset or not w.seconds or w.reset <= now:
         return None
     if w.pct >= 100:
         return Pace(exhausted=True)
+    if w.pct <= 0:
+        return None
     elapsed = w.seconds - (w.reset - now)
-    if w.pct <= 0 or elapsed < max(PACE_MIN_ELAPSED_SECONDS, PACE_MIN_ELAPSED_SHARE * w.seconds):
-        return None  # also covers a reset further away than the window is long (bad data)
-    rate = w.pct / elapsed  # % per second
-    run_out_at = now + (100 - w.pct) / rate
-    return Pace(False, run_out_at if run_out_at < w.reset else None, rate * w.seconds)
+    average = None  # % per second since the window started
+    if PACE_MIN_ELAPSED_SECONDS <= elapsed and PACE_MIN_ELAPSED_SHARE * w.seconds <= elapsed:
+        average = w.pct / elapsed  # elapsed past the window length is bad data: no average
+    recent = recent_rate(samples, w.pct, now)
+    if recent is None:
+        if average is None:
+            return None
+        recent = average
+    left = w.reset - now
+    near = min(left, PACE_RECENT_HORIZON)
+    # Too early for an average: only the near term is projected.
+    far_rate = average if average is not None else 0.0
+    at_horizon = w.pct + recent * near
+    if recent > 0 and at_horizon >= 100:
+        run_out_at = now + (100 - w.pct) / recent
+    elif far_rate > 0 and left > near:
+        run_out_at = now + near + (100 - at_horizon) / far_rate
+    else:
+        run_out_at = None
+    projected = at_horizon + far_rate * (left - near)
+    return Pace(False, run_out_at if run_out_at is not None and run_out_at < w.reset else None,
+                projected)
+
+
+def recent_rate(samples: Sequence[Sample], pct: float, now: float) -> Optional[float]:
+    """% per second from the oldest sample of the last PACE_RECENT_SECONDS to pct now, or
+    None when there are too few samples or they span too little time. Never negative."""
+    recent = [s for s in samples if now - PACE_RECENT_SECONDS <= s[0] <= now]
+    if len(recent) < PACE_RECENT_MIN_SAMPLES:
+        return None
+    t0, pct0 = min(recent)
+    if now - t0 < PACE_RECENT_MIN_SPAN:
+        return None
+    return max(0.0, (pct - pct0) / (now - t0))
 
 
 def most_room(rows: Sequence[AccountRow], now: float,
@@ -1665,7 +1722,8 @@ def most_room(rows: Sequence[AccountRow], now: float,
 
     Each account is ranked by its tightest plan-wide limit: the % it reaches by the reset at
     the current pace (pace_of), or the % used now while there is no pace yet; a limit that has
-    already reset counts as 0. Lowest wins, ties go to the earlier row. Left out: other
+    already reset counts as 0. Lowest wins, in whole percent so that a second of jitter in the
+    reset times cannot reorder equal accounts; ties go to the earlier row. Left out: other
     providers (Codex, Antigravity), rows without numbers or with an error (old numbers), and
     accounts with a plan-wide limit used up. Per-model limits (Fable) bound one model, not the
     account, so they do not count."""
@@ -1686,7 +1744,8 @@ def most_room(rows: Sequence[AccountRow], now: float,
             pressures.append(pace.projected if pace and pace.projected is not None else w.pct)
         else:
             if pressures:
-                rank = (max(pressures), max(w.pct or 0 for w in row.usage.windows if not w.name))
+                rank = (round(max(pressures)),
+                        round(max(w.pct or 0 for w in row.usage.windows if not w.name)))
                 if best_rank is None or rank < best_rank:
                     best, best_rank = row, rank
     return best
@@ -1699,7 +1758,7 @@ def most_room(rows: Sequence[AccountRow], now: float,
 
 import re
 from dataclasses import dataclass
-from typing import Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Callable, Iterable, List, Optional, Sequence, Set, Tuple
 
 
 REFRESH, UPDATE, OPEN, QUIT, LANGUAGE = "refresh", "update", "open", "quit", "language"
@@ -1804,9 +1863,11 @@ def title_token(r: AccountRow, worst_only: bool = False) -> str:
 class Presenter:
     def __init__(self, clock: Clock, tr: Translator, version: str, repo_url: str, warn: float,
                  crit: float, max_in_title: int, show_support: bool = False,
-                 hidden: Iterable[str] = (), compact: bool = False, colored: bool = False):
+                 hidden: Iterable[str] = (), compact: bool = False, colored: bool = False,
+                 pace: Optional[Callable[[str, Window], Optional[Pace]]] = None):
         """hidden: labels of the accounts left out of the bar title. compact: icon-only bar.
-        colored: level colors on the text, not only on icons.
+        colored: level colors on the text, not only on icons. pace: (cache key, Window) ->
+        its Pace (UsageHistory.pace); without it, the average since the window started.
         max_in_title: up to this many visible accounts show every number in the bar; up to
         twice as many show each account's highest number; more show the single highest."""
         self._clock = clock
@@ -1820,6 +1881,7 @@ class Presenter:
         self._warn = warn
         self._crit = crit
         self._max_in_title = max_in_title
+        self._pace = pace or (lambda key, w: project_pace(w, self._clock.now()))
 
     def color(self, pct: Optional[float]) -> Optional[str]:
         """The level color of a percentage; None when it is unknown (no data is not 0%)."""
@@ -1952,8 +2014,7 @@ class Presenter:
 
     def most_room(self, rows: Sequence[AccountRow]) -> Optional[AccountRow]:
         """The Claude account with the most room left (pace.most_room)."""
-        now = self._clock.now()
-        return most_room(rows, now, lambda r, w: project_pace(w, now))
+        return most_room(rows, self._clock.now(), lambda r, w: self._pace(r.key, w))
 
     def window_name(self, w: Window) -> str:
         """"5 giờ", "Tuần", "Fable (tuần)", "Gemini (5 giờ)"; another cadence keeps the
@@ -1967,10 +2028,10 @@ class Presenter:
             return w.name or "?"
         return "%s (%s)" % (w.name, w.kind) if w.name else w.kind
 
-    def pace_item(self, w: Window) -> Optional[MenuItem]:
+    def pace_item(self, r: AccountRow, w: Window) -> Optional[MenuItem]:
         """A warning under a window line, only when it calls for action: the limit is used up,
         or the current rate uses it up before the reset."""
-        pace = project_pace(w, self._clock.now())
+        pace = self._pace(r.key, w)
         if pace is None:
             return None
         if pace.exhausted:
@@ -2005,7 +2066,7 @@ class Presenter:
                 if w.reset:  # 0: unknown
                     text += tr("reset_suffix", left=self.time_left(w.reset))
                 items.append(MenuItem(text, color=self.color(w.pct)))
-                warning = self.pace_item(w)
+                warning = self.pace_item(r, w)
                 if warning:
                     items.append(warning)
             if r.error:
@@ -2028,7 +2089,7 @@ import os
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Callable, Iterable, List, Optional, Sequence, Tuple, TypeVar
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple, TypeVar
 
 
 T = TypeVar("T")
@@ -2105,6 +2166,10 @@ class UsageApp:
                 return self._presenter.session_line(row)
         return self._presenter.present(rows, None).title
 
+    def labels(self) -> Dict[str, str]:
+        """cache_key -> label of every account found now (--history)."""
+        return {acc.cache_key: acc.label for acc in self._registry.accounts()}
+
     def most_room(self) -> Optional[AccountRow]:
         """The Claude account with the most room left, from the cache alone (--best)."""
         return self._presenter.most_room(self.cached_rows())
@@ -2124,7 +2189,7 @@ class UsageApp:
 
         taken: set = set()
         return [AccountRow(short_name(acc.label, taken, acc.provider), acc.label, detail, usage,
-                           error, acc.provider, acc.config_dir)
+                           error, acc.provider, acc.config_dir, acc.cache_key)
                 for acc, (usage, error, detail) in zip(accounts, self._map(read, accounts))]
 
     def menu(self, force: bool = False) -> Menu:
@@ -2169,9 +2234,6 @@ NOTIFY_TIMEOUT_SECONDS = 3
 NOTIFY_OSASCRIPT = "/usr/bin/osascript"  # Apple's own, never a shim earlier on PATH
 NOTIFY_OPEN = "/usr/bin/open"
 NOTIFY_CACHE_NAME = "alerts"
-# Resets reported within this many seconds of each other belong to the same limit period
-# (a reset time computed from "resets in N seconds" moves a little on every probe).
-NOTIFY_SAME_PERIOD_SECONDS = 3600
 # An alert for a limit without a known reset is forgotten after this long, or as soon as the
 # limit is seen below the level again.
 NOTIFY_FORGET_SECONDS = 8 * 86400
@@ -2272,14 +2334,15 @@ class LimitAlerts:
     An alert is remembered per account, limit and level until its period resets, so the next
     period alerts again. After a crit or full alert's reset, the first fresh numbers of the new
     period say once that the limit is available again; an alert whose reset is over
-    NOTIFY_SAME_PERIOD_SECONDS old by then (a computer asleep through it) is dropped silently. Rows with an error are skipped: their numbers are old.
+    SAME_PERIOD_SECONDS old by then (a computer asleep through it) is dropped silently. Rows with an error are skipped: their numbers are old.
     time_left: epoch -> "in 1h 10m" (Presenter.time_left). window_name: Window -> "5-hour"
-    (Presenter.window_name).
+    (Presenter.window_name). pace: (cache key, Window) -> its Pace, the one the menu shows
+    (UsageHistory.pace); without it, the average since the window started.
     """
 
     def __init__(self, notifier: Notifier, cache: JsonCache, tr: Translator, crit: float,
                  time_left: Callable[[int], str], window_name: Callable[[Window], str],
-                 clock: Clock):
+                 clock: Clock, pace: Optional[Callable[[str, Window], Optional[Pace]]] = None):
         self._notifier = notifier
         self._cache = cache
         self._tr = tr.with_catalog(NOTIFY_TEXT)
@@ -2287,6 +2350,7 @@ class LimitAlerts:
         self._time_left = time_left
         self._window_name = window_name
         self._clock = clock
+        self._pace = pace or (lambda key, w: project_pace(w, self._clock.now()))
 
     def check(self, rows: Sequence[AccountRow]) -> None:
         now = int(self._clock.now())
@@ -2318,12 +2382,12 @@ class LimitAlerts:
         keys = {level: json.dumps([row.provider, row.label, w.kind, w.name, level])
                 for level in NOTIFY_LEVELS}
         if self._back(w, now, keys, sent):
-            return self._message(row, w, NOTIFY_BACK, now)
+            return self._message(row, w, NOTIFY_BACK)
         if not w.reset:  # no reset to tell periods apart: below the level again starts anew
             for level, threshold in ((NOTIFY_CRIT, self._crit), (NOTIFY_FULL, 100.0)):
                 if w.pct < threshold:
                     sent.pop(keys[level], None)
-        level = self._level(w, now)
+        level = self._level(row, w)
         if level is None or self._same_period(sent.get(keys[level]), w.reset):
             return None
         record = {"reset": w.reset, "at": now}
@@ -2331,7 +2395,7 @@ class LimitAlerts:
         # dip below crit later in the same period.
         for lower in NOTIFY_LEVELS[:NOTIFY_LEVELS.index(level) + 1]:
             sent[keys[lower]] = record
-        return self._message(row, w, level, now)
+        return self._message(row, w, level)
 
     def _back(self, w: Window, now: int, keys: Mapping[str, str],
               sent: Dict[str, Dict[str, int]]) -> bool:
@@ -2349,13 +2413,13 @@ class LimitAlerts:
             del sent[k]
         return True
 
-    def _level(self, w: Window, now: int) -> Optional[str]:
+    def _level(self, row: AccountRow, w: Window) -> Optional[str]:
         assert w.pct is not None
         if w.pct >= 100:
             return NOTIFY_FULL
         if w.pct >= self._crit:
             return NOTIFY_CRIT
-        pace = project_pace(w, now)
+        pace = self._pace(row.key, w)
         return NOTIFY_PACE if pace is not None and pace.run_out_at is not None else None
 
     @staticmethod
@@ -2366,15 +2430,15 @@ class LimitAlerts:
 
     @staticmethod
     def _same_period(entry: Optional[Dict[str, int]], reset: int) -> bool:
-        return entry is not None and abs(entry["reset"] - reset) < NOTIFY_SAME_PERIOD_SECONDS
+        return entry is not None and abs(entry["reset"] - reset) < SAME_PERIOD_SECONDS
 
     @staticmethod
     def _expired(entry: Dict[str, int], now: int) -> bool:
         if entry["reset"]:
-            return entry["reset"] + NOTIFY_SAME_PERIOD_SECONDS < now
+            return entry["reset"] + SAME_PERIOD_SECONDS < now
         return entry["at"] + NOTIFY_FORGET_SECONDS < now
 
-    def _message(self, row: AccountRow, w: Window, level: str, now: int) -> Tuple[str, str]:
+    def _message(self, row: AccountRow, w: Window, level: str) -> Tuple[str, str]:
         tr = self._tr
         account = "%s %s" % (row.short, row.label)
         window = self._window_name(w)
@@ -2385,7 +2449,7 @@ class LimitAlerts:
         if level == NOTIFY_FULL:
             body = tr("notify_full", account=account, window=window)
         elif level == NOTIFY_PACE:
-            pace = project_pace(w, now)
+            pace = self._pace(row.key, w)
             assert pace is not None and pace.run_out_at is not None
             body = tr("notify_pace", account=account, window=window,
                       left=self._time_left(int(pace.run_out_at)))
@@ -2613,6 +2677,157 @@ class CodexReader:
                 pass
 
 
+# ---------- claude_usage/history.py ----------
+
+"""Local usage history: every probe's numbers, one JSON line per limit, in
+~/.cache/claude-usage/history.jsonl. It gives pace the recent rate (pace.recent_rate) and
+--history its CSV. Best effort throughout: history that cannot be read or written never
+breaks the menu.
+
+Several processes write at once (SwiftBar's run every minute, the tray, --force), so each
+line goes out in one os.write on an O_APPEND descriptor, which the OS never interleaves. The
+file is trimmed to HISTORY_KEEP_SECONDS once its first line is HISTORY_TRIM_AFTER_SECONDS
+old, or once it outgrows HISTORY_MAX_BYTES (a bad first line, a clock set back). A line
+another process appends during a trim can be lost, which costs one sample.
+"""
+
+
+import csv
+import io
+import json
+import os
+import time
+from typing import Any, Dict, List, Mapping, Optional, Tuple
+
+
+HISTORY_FILE = "history.jsonl"
+HISTORY_KEEP_SECONDS = 8 * 86400
+HISTORY_TRIM_AFTER_SECONDS = 9 * 86400
+HISTORY_MAX_BYTES = 16 * 1024 * 1024
+# Pace reads only the end of the file: far more than 90 minutes of samples for a dozen accounts.
+HISTORY_TAIL_BYTES = 512 * 1024
+HISTORY_CSV_COLUMNS = ("time", "account", "key", "kind", "name", "pct", "reset")
+
+# Lines of one window: (key, kind, name) -> [(t, pct, reset)].
+Series = Dict[Tuple[str, str, str], List[Tuple[float, float, int]]]
+
+
+class UsageHistory:
+    def __init__(self, directory: str, clock: Clock):
+        self.path = os.path.join(directory, HISTORY_FILE)
+        self._clock = clock
+        self._series: Optional[Series] = None
+
+    def record(self, key: str, usage: Usage) -> None:
+        """Append one line per limit of a fresh probe (cache_key key)."""
+        now = int(self._clock.now())
+        lines = [json.dumps({"t": now, "key": key, "kind": w.kind, "name": w.name,
+                             "pct": w.pct, "reset": w.reset}, separators=(",", ":")) + "\n"
+                 for w in usage.windows if w.pct is not None]
+        self._series = None  # read again with this probe in it
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
+            fd = os.open(self.path, flags, 0o600)
+            try:
+                for line in lines:
+                    os.write(fd, line.encode("utf-8"))
+            finally:
+                os.close(fd)
+            self._trim(now)
+        except OSError:
+            pass
+
+    def samples(self, key: str, w: Window) -> List[Sample]:
+        """(t, pct) of window w of account key in w's period, oldest first."""
+        if self._series is None:
+            self._series = self._load_tail()
+        return sorted((t, pct) for t, pct, reset in self._series.get((key, w.kind, w.name), ())
+                      if abs(reset - w.reset) < SAME_PERIOD_SECONDS)
+
+    def pace(self, key: str, w: Window) -> Optional[Pace]:
+        """project_pace with this window's history: the pace the menu, the notifications and
+        the most-room suggestion all use."""
+        return project_pace(w, self._clock.now(), self.samples(key, w))
+
+    def records(self) -> List[Dict[str, Any]]:
+        """Every line still on disk, oldest first; unreadable lines are skipped."""
+        try:
+            with open(self.path, "rb") as f:
+                return parse_history_lines(f.read())
+        except OSError:
+            return []
+
+    def csv(self, labels: Mapping[str, str]) -> str:
+        """--history: one CSV row per line, with local times and the account label (labels:
+        cache_key -> label) when the account is still around."""
+        out = io.StringIO()
+        writer = csv.writer(out, lineterminator="\n")
+        writer.writerow(HISTORY_CSV_COLUMNS)
+        for r in self.records():
+            writer.writerow([local_time(r["t"]), labels.get(r["key"], ""), r["key"], r["kind"],
+                             r["name"], r["pct"], local_time(r["reset"]) if r["reset"] else ""])
+        return out.getvalue()
+
+    def _load_tail(self) -> Series:
+        series: Series = {}
+        try:
+            with open(self.path, "rb") as f:
+                size = f.seek(0, os.SEEK_END)
+                f.seek(max(0, size - HISTORY_TAIL_BYTES))
+                data = f.read()
+        except OSError:
+            return series
+        if size > HISTORY_TAIL_BYTES:
+            data = data[data.find(b"\n") + 1:]  # the first line is cut
+        for r in parse_history_lines(data):
+            series.setdefault((r["key"], r["kind"], r["name"]), []).append(
+                (r["t"], r["pct"], r["reset"]))
+        return series
+
+    def _trim(self, now: int) -> None:
+        with open(self.path, "rb") as f:
+            first = parse_history_lines(f.readline())
+            size = os.fstat(f.fileno()).st_size
+        old = not first or first[0]["t"] < now - HISTORY_TRIM_AFTER_SECONDS
+        if not old and size <= HISTORY_MAX_BYTES:
+            return
+        with open(self.path, "rb") as f:
+            kept = [r for r in parse_history_lines(f.read())
+                    if now - HISTORY_KEEP_SECONDS <= r["t"] <= now + SAME_PERIOD_SECONDS]
+        text = "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in kept)
+        while len(text) > HISTORY_MAX_BYTES // 2:  # still too big: keep the newer half
+            text = text[text.find("\n", len(text) // 2) + 1:]
+        tmp = self.path + ".%d.tmp" % os.getpid()
+        try:
+            with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+            os.replace(tmp, self.path)
+        except OSError:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
+def parse_history_lines(data: bytes) -> List[Dict[str, Any]]:
+    """The valid lines of history.jsonl, as written by UsageHistory.record."""
+    out = []
+    for line in data.decode("utf-8", "replace").splitlines():
+        try:
+            r = json.loads(line)
+            out.append({"t": int(r["t"]), "key": str(r["key"]), "kind": str(r["kind"]),
+                        "name": str(r.get("name") or ""), "pct": float(r["pct"]),
+                        "reset": int(r.get("reset") or 0)})
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return out
+
+
+def local_time(epoch: float) -> str:
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(epoch))
+
+
 # ---------- claude_usage/platform_setup.py ----------
 
 """Composition root: the only place that knows which adapters each OS gets."""
@@ -2713,6 +2928,7 @@ class Services:
     app: UsageApp
     updater: SelfUpdater
     tr: Translator
+    history: UsageHistory
 
 
 def build(host: Host, clock: Clock = None, http: HttpClient = None,
@@ -2726,15 +2942,17 @@ def build(host: Host, clock: Clock = None, http: HttpClient = None,
     tr = build_translator(host, config)
     releases = ReleaseChecker(http, endpoints.github_api, REPO, cache, UPDATE_EVERY)
     sources, readers = build_providers(host, config, clock, tr, http, endpoints)
+    history = UsageHistory(host.cache_dir, clock)
     presenter = Presenter(clock, tr, VERSION, REPO_URL, config.warn, config.crit, MAX_IN_TITLE,
                           SHOW_SUPPORT, hidden=config.hidden, compact=config.compact,
-                          colored=config.colors)
+                          colored=config.colors, pace=history.pace)
     # Alerts use the same crit as the orange (critical) color, so a notification matches what the bar shows.
     alerts = LimitAlerts(notifier if notifier and config.notify else NullNotifier(), cache, tr,
-                         config.crit, presenter.time_left, presenter.window_name, clock)
+                         config.crit, presenter.time_left, presenter.window_name, clock,
+                         pace=history.pace)
     app = UsageApp(
         registry=AccountRegistry(sources),
-        usage=UsageService(readers, cache, PROBE_EVERY),
+        usage=UsageService(readers, cache, PROBE_EVERY, history=history.record),
         identity=IdentityService(ProfileClient(http, endpoints.api), cache, EMAIL_EVERY),
         releases=releases,
         presenter=presenter,
@@ -2745,7 +2963,7 @@ def build(host: Host, clock: Clock = None, http: HttpClient = None,
     )
     updater = SelfUpdater(http, releases, endpoints.github_raw, REPO, PLUGIN_PATH_IN_REPO, VERSION,
                           host.self_path)
-    return Services(app, updater, tr)
+    return Services(app, updater, tr, history)
 
 
 # ---------- claude_usage/tray.py ----------
@@ -3096,8 +3314,8 @@ import sys
 from typing import List, Optional
 
 
-USAGE = """usage: claude-usage [--force | --statusline [--session] | --json | --best | --update |
-                     --check-update | --tray |
+USAGE = """usage: claude-usage [--force | --statusline [--session] | --json | --best | --history |
+                     --update | --check-update | --tray |
                      --lang vi|en | --show LABEL | --hide LABEL | --compact on|off |
                      --colors on|off]
   (none)          print the menu for SwiftBar (macOS) or Argos (GNOME)
@@ -3111,6 +3329,7 @@ USAGE = """usage: claude-usage [--force | --statusline [--session] | --json | --
   --json          print every account's cached limits as JSON; never probes either
   --best          print the config folder of the Claude account with the most room left
                   (the menu's suggestion), from the cache; exit 1 when it has none (a token)
+  --history       print the recorded history of every probe as CSV (kept about 8 days)
   --update        install the latest release over this file
   --check-update  ask GitHub for the latest release now (the menu then offers it)
   --tray          run as a tray icon (Windows, Linux desktops without Argos)
@@ -3226,6 +3445,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         write_utf8(json.dumps([r.to_dict() for r in rows], indent=2, ensure_ascii=False) + "\n")
     elif args == ["--best"]:
         return print_best(build(host).app.most_room())
+    elif args == ["--history"]:
+        services = build(host)
+        write_utf8(services.history.csv(services.app.labels()))
     elif args == ["--tray"]:
         run_tray(host)
     elif setting_from_args(args):

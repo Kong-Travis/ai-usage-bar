@@ -13,18 +13,15 @@ import subprocess
 from urllib.parse import quote, urlencode
 from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol, Sequence, Tuple
 
-from .domain import PROVIDER_NAMES, AccountRow, Clock, Window
+from .domain import PROVIDER_NAMES, SAME_PERIOD_SECONDS, AccountRow, Clock, Window
 from .i18n import EN, VI, Translator
 from .infra import Cli, CliLocator, JsonCache
-from .pace import project_pace
+from .pace import Pace, project_pace
 
 NOTIFY_TIMEOUT_SECONDS = 3
 NOTIFY_OSASCRIPT = "/usr/bin/osascript"  # Apple's own, never a shim earlier on PATH
 NOTIFY_OPEN = "/usr/bin/open"
 NOTIFY_CACHE_NAME = "alerts"
-# Resets reported within this many seconds of each other belong to the same limit period
-# (a reset time computed from "resets in N seconds" moves a little on every probe).
-NOTIFY_SAME_PERIOD_SECONDS = 3600
 # An alert for a limit without a known reset is forgotten after this long, or as soon as the
 # limit is seen below the level again.
 NOTIFY_FORGET_SECONDS = 8 * 86400
@@ -125,14 +122,15 @@ class LimitAlerts:
     An alert is remembered per account, limit and level until its period resets, so the next
     period alerts again. After a crit or full alert's reset, the first fresh numbers of the new
     period say once that the limit is available again; an alert whose reset is over
-    NOTIFY_SAME_PERIOD_SECONDS old by then (a computer asleep through it) is dropped silently. Rows with an error are skipped: their numbers are old.
+    SAME_PERIOD_SECONDS old by then (a computer asleep through it) is dropped silently. Rows with an error are skipped: their numbers are old.
     time_left: epoch -> "in 1h 10m" (Presenter.time_left). window_name: Window -> "5-hour"
-    (Presenter.window_name).
+    (Presenter.window_name). pace: (cache key, Window) -> its Pace, the one the menu shows
+    (UsageHistory.pace); without it, the average since the window started.
     """
 
     def __init__(self, notifier: Notifier, cache: JsonCache, tr: Translator, crit: float,
                  time_left: Callable[[int], str], window_name: Callable[[Window], str],
-                 clock: Clock):
+                 clock: Clock, pace: Optional[Callable[[str, Window], Optional[Pace]]] = None):
         self._notifier = notifier
         self._cache = cache
         self._tr = tr.with_catalog(NOTIFY_TEXT)
@@ -140,6 +138,7 @@ class LimitAlerts:
         self._time_left = time_left
         self._window_name = window_name
         self._clock = clock
+        self._pace = pace or (lambda key, w: project_pace(w, self._clock.now()))
 
     def check(self, rows: Sequence[AccountRow]) -> None:
         now = int(self._clock.now())
@@ -171,12 +170,12 @@ class LimitAlerts:
         keys = {level: json.dumps([row.provider, row.label, w.kind, w.name, level])
                 for level in NOTIFY_LEVELS}
         if self._back(w, now, keys, sent):
-            return self._message(row, w, NOTIFY_BACK, now)
+            return self._message(row, w, NOTIFY_BACK)
         if not w.reset:  # no reset to tell periods apart: below the level again starts anew
             for level, threshold in ((NOTIFY_CRIT, self._crit), (NOTIFY_FULL, 100.0)):
                 if w.pct < threshold:
                     sent.pop(keys[level], None)
-        level = self._level(w, now)
+        level = self._level(row, w)
         if level is None or self._same_period(sent.get(keys[level]), w.reset):
             return None
         record = {"reset": w.reset, "at": now}
@@ -184,7 +183,7 @@ class LimitAlerts:
         # dip below crit later in the same period.
         for lower in NOTIFY_LEVELS[:NOTIFY_LEVELS.index(level) + 1]:
             sent[keys[lower]] = record
-        return self._message(row, w, level, now)
+        return self._message(row, w, level)
 
     def _back(self, w: Window, now: int, keys: Mapping[str, str],
               sent: Dict[str, Dict[str, int]]) -> bool:
@@ -202,13 +201,13 @@ class LimitAlerts:
             del sent[k]
         return True
 
-    def _level(self, w: Window, now: int) -> Optional[str]:
+    def _level(self, row: AccountRow, w: Window) -> Optional[str]:
         assert w.pct is not None
         if w.pct >= 100:
             return NOTIFY_FULL
         if w.pct >= self._crit:
             return NOTIFY_CRIT
-        pace = project_pace(w, now)
+        pace = self._pace(row.key, w)
         return NOTIFY_PACE if pace is not None and pace.run_out_at is not None else None
 
     @staticmethod
@@ -219,15 +218,15 @@ class LimitAlerts:
 
     @staticmethod
     def _same_period(entry: Optional[Dict[str, int]], reset: int) -> bool:
-        return entry is not None and abs(entry["reset"] - reset) < NOTIFY_SAME_PERIOD_SECONDS
+        return entry is not None and abs(entry["reset"] - reset) < SAME_PERIOD_SECONDS
 
     @staticmethod
     def _expired(entry: Dict[str, int], now: int) -> bool:
         if entry["reset"]:
-            return entry["reset"] + NOTIFY_SAME_PERIOD_SECONDS < now
+            return entry["reset"] + SAME_PERIOD_SECONDS < now
         return entry["at"] + NOTIFY_FORGET_SECONDS < now
 
-    def _message(self, row: AccountRow, w: Window, level: str, now: int) -> Tuple[str, str]:
+    def _message(self, row: AccountRow, w: Window, level: str) -> Tuple[str, str]:
         tr = self._tr
         account = "%s %s" % (row.short, row.label)
         window = self._window_name(w)
@@ -238,7 +237,7 @@ class LimitAlerts:
         if level == NOTIFY_FULL:
             body = tr("notify_full", account=account, window=window)
         elif level == NOTIFY_PACE:
-            pace = project_pace(w, now)
+            pace = self._pace(row.key, w)
             assert pace is not None and pace.run_out_at is not None
             body = tr("notify_pace", account=account, window=window,
                       left=self._time_left(int(pace.run_out_at)))

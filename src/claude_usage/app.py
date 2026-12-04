@@ -5,7 +5,7 @@ import os
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Callable, Iterable, List, Optional, Sequence, Tuple, TypeVar
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple, TypeVar
 
 from .domain import Account, AccountRow, ClaudeSession, Clock, Usage
 from .sources import AccountRegistry
@@ -88,6 +88,10 @@ class UsageApp:
                 return self._presenter.session_line(row)
         return self._presenter.present(rows, None).title
 
+    def labels(self) -> Dict[str, str]:
+        """cache_key -> label of every account found now (--history)."""
+        return {acc.cache_key: acc.label for acc in self._registry.accounts()}
+
     def most_room(self) -> Optional[AccountRow]:
         """The Claude account with the most room left, from the cache alone (--best)."""
         return self._presenter.most_room(self.cached_rows())
@@ -107,7 +111,7 @@ class UsageApp:
 
         taken: set = set()
         return [AccountRow(short_name(acc.label, taken, acc.provider), acc.label, detail, usage,
-                           error, acc.provider, acc.config_dir)
+                           error, acc.provider, acc.config_dir, acc.cache_key)
                 for acc, (usage, error, detail) in zip(accounts, self._map(read, accounts))]
 
     def menu(self, force: bool = False) -> Menu:

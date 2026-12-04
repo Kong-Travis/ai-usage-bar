@@ -13,6 +13,7 @@ from .config import (EMAIL_EVERY, MAX_IN_TITLE, MODEL_WINDOWS, PLUGIN_PATH_IN_RE
 from .antigravity import AgyReader, AgySource
 from .codex import CodexReader, CodexSource
 from .domain import AGY, CLAUDE, CODEX, AccountSource, Clock, SystemClock, UsageReader
+from .history import UsageHistory
 from .i18n import Translator, normalize_language
 from .infra import CliLocator, HttpClient, JsonCache, UrllibHttpClient
 from .notify import LimitAlerts, Notifier, NullNotifier
@@ -114,6 +115,7 @@ class Services:
     app: UsageApp
     updater: SelfUpdater
     tr: Translator
+    history: UsageHistory
 
 
 def build(host: Host, clock: Clock = None, http: HttpClient = None,
@@ -127,15 +129,17 @@ def build(host: Host, clock: Clock = None, http: HttpClient = None,
     tr = build_translator(host, config)
     releases = ReleaseChecker(http, endpoints.github_api, REPO, cache, UPDATE_EVERY)
     sources, readers = build_providers(host, config, clock, tr, http, endpoints)
+    history = UsageHistory(host.cache_dir, clock)
     presenter = Presenter(clock, tr, VERSION, REPO_URL, config.warn, config.crit, MAX_IN_TITLE,
                           SHOW_SUPPORT, hidden=config.hidden, compact=config.compact,
-                          colored=config.colors)
+                          colored=config.colors, pace=history.pace)
     # Alerts use the same crit as the orange (critical) color, so a notification matches what the bar shows.
     alerts = LimitAlerts(notifier if notifier and config.notify else NullNotifier(), cache, tr,
-                         config.crit, presenter.time_left, presenter.window_name, clock)
+                         config.crit, presenter.time_left, presenter.window_name, clock,
+                         pace=history.pace)
     app = UsageApp(
         registry=AccountRegistry(sources),
-        usage=UsageService(readers, cache, PROBE_EVERY),
+        usage=UsageService(readers, cache, PROBE_EVERY, history=history.record),
         identity=IdentityService(ProfileClient(http, endpoints.api), cache, EMAIL_EVERY),
         releases=releases,
         presenter=presenter,
@@ -146,4 +150,4 @@ def build(host: Host, clock: Clock = None, http: HttpClient = None,
     )
     updater = SelfUpdater(http, releases, endpoints.github_raw, REPO, PLUGIN_PATH_IN_REPO, VERSION,
                           host.self_path)
-    return Services(app, updater, tr)
+    return Services(app, updater, tr, history)

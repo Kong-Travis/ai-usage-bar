@@ -15,8 +15,8 @@ from .tray import TrayBackend, TrayController, TrayNotifier, relaunch
 from .view import COLORS, COMPACT, HIDE_ACCOUNT, LANGUAGE, SHOW_ACCOUNT, Action
 from .xbar import ARGOS, SETTING_FLAGS, SWIFTBAR, XbarRenderer
 
-USAGE = """usage: claude-usage [--force | --statusline [--session] | --json | --best | --update |
-                     --check-update | --tray |
+USAGE = """usage: claude-usage [--force | --statusline [--session] | --json | --best | --history |
+                     --update | --check-update | --tray |
                      --lang vi|en | --show LABEL | --hide LABEL | --compact on|off |
                      --colors on|off]
   (none)          print the menu for SwiftBar (macOS) or Argos (GNOME)
@@ -30,6 +30,7 @@ USAGE = """usage: claude-usage [--force | --statusline [--session] | --json | --
   --json          print every account's cached limits as JSON; never probes either
   --best          print the config folder of the Claude account with the most room left
                   (the menu's suggestion), from the cache; exit 1 when it has none (a token)
+  --history       print the recorded history of every probe as CSV (kept about 8 days)
   --update        install the latest release over this file
   --check-update  ask GitHub for the latest release now (the menu then offers it)
   --tray          run as a tray icon (Windows, Linux desktops without Argos)
@@ -145,6 +146,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         write_utf8(json.dumps([r.to_dict() for r in rows], indent=2, ensure_ascii=False) + "\n")
     elif args == ["--best"]:
         return print_best(build(host).app.most_room())
+    elif args == ["--history"]:
+        services = build(host)
+        write_utf8(services.history.csv(services.app.labels()))
     elif args == ["--tray"]:
         run_tray(host)
     elif setting_from_args(args):

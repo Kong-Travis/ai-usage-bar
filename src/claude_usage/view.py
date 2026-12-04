@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Callable, Iterable, List, Optional, Sequence, Set, Tuple
 
 from .domain import (AGY, CLAUDE, CODEX, FIVE_HOUR, PROVIDER_NAMES, PROVIDERS, WEEKLY, AccountRow,
                      Clock, Window)
 from .i18n import EN, VI, Translator
-from .pace import most_room, project_pace
+from .pace import Pace, most_room, project_pace
 
 REFRESH, UPDATE, OPEN, QUIT, LANGUAGE = "refresh", "update", "open", "quit", "language"
 CHECK_UPDATE = "check_update"  # ask GitHub for the latest release now, then redraw
@@ -112,9 +112,11 @@ def title_token(r: AccountRow, worst_only: bool = False) -> str:
 class Presenter:
     def __init__(self, clock: Clock, tr: Translator, version: str, repo_url: str, warn: float,
                  crit: float, max_in_title: int, show_support: bool = False,
-                 hidden: Iterable[str] = (), compact: bool = False, colored: bool = False):
+                 hidden: Iterable[str] = (), compact: bool = False, colored: bool = False,
+                 pace: Optional[Callable[[str, Window], Optional[Pace]]] = None):
         """hidden: labels of the accounts left out of the bar title. compact: icon-only bar.
-        colored: level colors on the text, not only on icons.
+        colored: level colors on the text, not only on icons. pace: (cache key, Window) ->
+        its Pace (UsageHistory.pace); without it, the average since the window started.
         max_in_title: up to this many visible accounts show every number in the bar; up to
         twice as many show each account's highest number; more show the single highest."""
         self._clock = clock
@@ -128,6 +130,7 @@ class Presenter:
         self._warn = warn
         self._crit = crit
         self._max_in_title = max_in_title
+        self._pace = pace or (lambda key, w: project_pace(w, self._clock.now()))
 
     def color(self, pct: Optional[float]) -> Optional[str]:
         """The level color of a percentage; None when it is unknown (no data is not 0%)."""
@@ -260,8 +263,7 @@ class Presenter:
 
     def most_room(self, rows: Sequence[AccountRow]) -> Optional[AccountRow]:
         """The Claude account with the most room left (pace.most_room)."""
-        now = self._clock.now()
-        return most_room(rows, now, lambda r, w: project_pace(w, now))
+        return most_room(rows, self._clock.now(), lambda r, w: self._pace(r.key, w))
 
     def window_name(self, w: Window) -> str:
         """"5 giờ", "Tuần", "Fable (tuần)", "Gemini (5 giờ)"; another cadence keeps the
@@ -275,10 +277,10 @@ class Presenter:
             return w.name or "?"
         return "%s (%s)" % (w.name, w.kind) if w.name else w.kind
 
-    def pace_item(self, w: Window) -> Optional[MenuItem]:
+    def pace_item(self, r: AccountRow, w: Window) -> Optional[MenuItem]:
         """A warning under a window line, only when it calls for action: the limit is used up,
         or the current rate uses it up before the reset."""
-        pace = project_pace(w, self._clock.now())
+        pace = self._pace(r.key, w)
         if pace is None:
             return None
         if pace.exhausted:
@@ -313,7 +315,7 @@ class Presenter:
                 if w.reset:  # 0: unknown
                     text += tr("reset_suffix", left=self.time_left(w.reset))
                 items.append(MenuItem(text, color=self.color(w.pct)))
-                warning = self.pace_item(w)
+                warning = self.pace_item(r, w)
                 if warning:
                     items.append(warning)
             if r.error:

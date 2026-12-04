@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from .domain import (FIVE_HOUR, FIVE_HOUR_SECONDS, WEEK_SECONDS, WEEKLY, Account, ClaudeAccount,
                      Usage, UsageReader, Window)
@@ -133,12 +133,15 @@ def cached_usage(d: object) -> Optional[Usage]:
 
 class UsageService:
     """Usage of an account, read by its provider's reader at most every max_age seconds. On
-    failure it falls back to the last good result and reports the error alongside."""
+    failure it falls back to the last good result and reports the error alongside. Every
+    fresh read is also recorded (history: UsageHistory.record); cached reads are not."""
 
-    def __init__(self, readers: Mapping[str, UsageReader], cache: JsonCache, max_age: float):
+    def __init__(self, readers: Mapping[str, UsageReader], cache: JsonCache, max_age: float,
+                 history: Callable[[str, Usage], None] = lambda key, usage: None):
         self._readers = readers
         self._cache = cache
         self._max_age = max_age
+        self._history = history
 
     def usage(self, account: Account, force: bool = False) -> Tuple[Optional[Usage], Optional[str]]:
         key = account.cache_key
@@ -150,6 +153,7 @@ class UsageService:
         except Exception as e:
             return cached_usage(self._cache.load(key)), describe_error(e)
         self._cache.save(key, usage.to_dict())
+        self._history(key, usage)
         return usage, None
 
     def cached(self, account: Account) -> Optional[Usage]:

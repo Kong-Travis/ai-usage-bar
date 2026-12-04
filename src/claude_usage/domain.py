@@ -23,6 +23,10 @@ CLAUDE, CODEX, AGY = "claude", "codex", "agy"
 PROVIDERS = (CLAUDE, CODEX, AGY)  # menu order
 PROVIDER_NAMES = {CLAUDE: "Claude Code", CODEX: "Codex", AGY: "Antigravity"}
 
+# Resets reported within this many seconds of each other belong to the same limit period
+# (a reset time computed from "resets in N seconds" moves a little on every probe).
+SAME_PERIOD_SECONDS = 3600
+
 # Window kinds every provider shares. Anything else is shown under its own name.
 FIVE_HOUR, WEEKLY = "5h", "7d"
 FIVE_HOUR_SECONDS, WEEK_SECONDS = 5 * 3600, 7 * 86400
@@ -175,8 +179,10 @@ class AccountRow:
     error: Optional[str]
     provider: str = CLAUDE
     config_dir: str = ""  # Account.config_dir
+    key: str = ""  # Account.cache_key: the account in the cache and the history
 
     def to_dict(self) -> Dict[str, Any]:
         return {"short": self.short, "label": self.label, "provider": self.provider,
+                "key": self.key,
                 "detail": self.detail, "error": self.error, "config_dir": self.config_dir,
                 "usage": self.usage.to_dict() if self.usage else None}
