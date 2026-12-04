@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import glob
+import hashlib
 import json
 import os
 import re
@@ -11,7 +12,8 @@ from dataclasses import dataclass, replace
 from typing import Callable, Iterable, List, Optional, Sequence, Tuple
 
 from .config import CRIT_PCT, KEYCHAIN_SERVICE, WARN_PCT
-from .domain import AGY, CODEX, Account, AccountSource, ClaudeAccount, Clock, LoginExpired, TokenAccount
+from .domain import (AGY, CODEX, Account, AccountSource, ClaudeAccount, ClaudeSession, Clock,
+                     LoginExpired, TokenAccount)
 from .i18n import Translator, normalize_language
 from .scan import ShellScanner, expand_path, read_token_file, token_in_text
 
@@ -167,6 +169,15 @@ def login_token(oauth: dict, clock: Clock, tr: Translator) -> str:
 
 # ---------- macOS keychain ----------
 
+def keychain_service(config_dir: str) -> str:
+    """The keychain item Claude Code keeps the login of a config dir in: the plain name
+    without CLAUDE_CONFIG_DIR, else the name plus the first 8 hex digits of the SHA-256 of the
+    value exactly as set (NFC), e.g. "Claude Code-credentials-1a2b3c4d" (Claude Code 2.1)."""
+    if not config_dir:
+        return KEYCHAIN_SERVICE
+    return KEYCHAIN_SERVICE + "-" + hashlib.sha256(config_dir.encode("utf-8")).hexdigest()[:8]
+
+
 class Keychain:
     """The macOS login keychain, through /usr/bin/security."""
 
@@ -199,6 +210,9 @@ class KeychainAccount(ClaudeAccount):
     @property
     def identity(self) -> str:
         return self.service
+
+    def serves(self, session: ClaudeSession) -> bool:
+        return not session.token and self.service == keychain_service(session.config_dir)
 
     def token(self) -> str:
         oauth = json.loads(self._keychain.password(self.service))["claudeAiOauth"]
@@ -244,6 +258,10 @@ class CredentialsFileAccount(ClaudeAccount):
     def identity(self) -> str:
         return os.path.normcase(os.path.realpath(self.path))
 
+    def serves(self, session: ClaudeSession) -> bool:
+        directory = session.config_dir or os.path.join(session.home, ".claude")
+        return not session.token and same_path(os.path.dirname(self.path), directory)
+
     def oauth(self) -> dict:
         with open(self.path, encoding="utf-8") as f:
             return json.load(f)["claudeAiOauth"]
@@ -253,6 +271,10 @@ class CredentialsFileAccount(ClaudeAccount):
 
     def token(self) -> str:
         return login_token(self.oauth(), self._clock, self._tr)
+
+
+def same_path(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
 
 
 class CredentialsFileSource:

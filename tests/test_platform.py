@@ -11,6 +11,7 @@ import unittest
 from unittest import mock
 
 from claude_usage import platform_setup
+from claude_usage.domain import ClaudeSession
 from claude_usage.infra import HttpResponse
 from claude_usage.platform_setup import (LINUX, MACOS, WINDOWS, Host, build, build_claude_sources,
                                          detect_os)
@@ -289,6 +290,88 @@ class BuildTest(TempHome):
         clock = FakeClock()
         services = build(self.host(LINUX), clock=clock, http=FakeHttp(clock))
         self.assertFalse(services.updater.update())  # GitHub says 404: nothing to install
+
+
+class PerTokenHttp(FakeHttp):
+    """Anthropic answers each token with its own 5-hour % (weekly 20%, resets in 1h and 1d)."""
+
+    def __init__(self, clock, five_by_token):
+        super().__init__(clock)
+        self.five = five_by_token
+
+    def request(self, url, method="GET", headers=None, body=None, timeout=15):
+        r = super().request(url, method, headers, body, timeout)
+        if url.endswith("/v1/messages"):
+            token = (headers or {}).get("Authorization", "")[len("Bearer "):]
+            r.headers[P + "5h-utilization"] = str(self.five[token])
+        return r
+
+
+class FakeKeychain:
+    """The macOS keychain with a login per service name, never the real one."""
+
+    def __init__(self, tokens_by_service):
+        self.tokens = tokens_by_service
+
+    def services(self, prefix):
+        return sorted(s for s in self.tokens if s.startswith(prefix))
+
+    def password(self, service):
+        return json.dumps({"claudeAiOauth": {"accessToken": self.tokens[service]}})
+
+
+class SessionStatuslineTest(TempHome):
+    """--statusline --session: the cached limits of the account the Claude Code session that
+    runs the command uses, found from its CLAUDE_CONFIG_DIR or CLAUDE_CODE_OAUTH_TOKEN."""
+
+    def login(self, rel_dir, token):
+        self.write(os.path.join(rel_dir, ".credentials.json"),
+                   json.dumps({"claudeAiOauth": {"accessToken": token}}))
+
+    def session_line(self, os_name, http, env):
+        """Probe once through the menu, then the session line from the cache alone."""
+        host = self.host(os_name, env)
+        build(host, clock=http.clock, http=http).app.menu()
+        probed = len(http.requests)
+        line = build(host, clock=http.clock, http=http).app.session_statusline(
+            ClaudeSession.from_env(env, self.home))
+        self.assertEqual(len(http.requests), probed)  # cache only: no probe, no profile
+        return line
+
+    def test_credentials_dirs_are_matched_by_claude_config_dir(self):
+        self.write(".config/claude-usage.conf", "ci = ~/t.txt\n")
+        self.write("t.txt", tok("CI"))
+        self.login(".claude", "DEFAULT")
+        self.login(".claude-work", "WORK")
+        http = PerTokenHttp(FakeClock(), {"DEFAULT": "0.11", "WORK": "0.42", tok("CI"): "0.07"})
+        work = os.path.join(self.home, ".claude-work")
+        self.assertEqual(self.session_line(LINUX, http, {"CLAUDE_CONFIG_DIR": work + "/"}),
+                         "W 42/20  5 giờ: 42%  (reset sau 1 giờ)")
+        self.assertEqual(self.session_line(LINUX, http, {}), "C 11/20  Tuần: 20%  (reset sau 1 ngày)")
+        # The session's own token wins over any stored login, as in Claude Code. It is the
+        # environment's token, so the env source names it first.
+        self.assertEqual(self.session_line(LINUX, http, {"CLAUDE_CONFIG_DIR": work,
+                                                         "CLAUDE_CODE_OAUTH_TOKEN": tok("CI")}),
+                         "E 7/20  Tuần: 20%  (reset sau 1 ngày)")
+        # A config dir no account belongs to: the whole status line.
+        self.assertEqual(self.session_line(LINUX, http, {"CLAUDE_CONFIG_DIR": "/nowhere"}),
+                         "C 11/20  W 42/20  C2 7/20")
+
+    def test_keychain_logins_are_matched_by_the_hashed_service_name(self):
+        # Claude Code names the keychain item of CLAUDE_CONFIG_DIR=/Users/someone/.claude-work
+        # "Claude Code-credentials-18cc900a": sha256 of the value as set, first 8 hex digits.
+        keychain = FakeKeychain({"Claude Code-credentials": "DEFAULT",
+                                 "Claude Code-credentials-18cc900a": "WORK"})
+        self.write(".config/claude-usage.conf", "")
+        http = PerTokenHttp(FakeClock(), {"DEFAULT": "0.11", "WORK": "0.42"})
+        with mock.patch.object(platform_setup, "Keychain", return_value=keychain):
+            work = self.session_line(MACOS, http, {"CLAUDE_CONFIG_DIR": "/Users/someone/.claude-work"})
+            default = self.session_line(MACOS, http, {})
+            # A trailing slash is another value, so another keychain item: no match.
+            other = self.session_line(MACOS, http, {"CLAUDE_CONFIG_DIR": "/Users/someone/.claude-work/"})
+        self.assertEqual(work, "1 42/20  5 giờ: 42%  (reset sau 1 giờ)")
+        self.assertEqual(default, "C 11/20  Tuần: 20%  (reset sau 1 ngày)")
+        self.assertEqual(other, "C 11/20  1 42/20")
 
 
 if __name__ == "__main__":

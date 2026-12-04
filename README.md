@@ -82,6 +82,14 @@ distribution.
   }
   ```
 
+  With several Claude accounts, `--statusline --session` shows only the account that Claude Code
+  session uses, plus when its most used limit resets (`W 42/20  5-hour: 42%  (resets in 1h)`).
+  The account is found from the session's `CLAUDE_CODE_OAUTH_TOKEN`, else its
+  `CLAUDE_CONFIG_DIR`: the credentials file in that folder, or on macOS the keychain item Claude
+  Code names after it (`Claude Code-credentials-` plus the first 8 hex digits of the SHA-256 of
+  the value as set; no suffix without `CLAUDE_CONFIG_DIR`). When nothing matches it prints the
+  whole line.
+
 - On Linux and Windows a Claude browser login can expire while `claude` is not running; the menu
   then says so, and opening `claude` once renews it.
 - Too many accounts in the bar? Untick "Hiện trên thanh menu" / "Show in the menu bar" under an

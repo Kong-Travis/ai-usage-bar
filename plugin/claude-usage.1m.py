@@ -21,9 +21,10 @@ from __future__ import annotations
 
 import hashlib
 import time
+import unicodedata
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Protocol, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Protocol, Tuple
 
 
 class Clock(Protocol):
@@ -93,6 +94,21 @@ class Usage:
                    str(d.get("email") or ""))
 
 
+@dataclass(frozen=True)
+class ClaudeSession:
+    """The Claude Code session a status line command runs for, read from the environment
+    Claude Code gives it. config_dir: CLAUDE_CONFIG_DIR exactly as set (NFC), "" when unset.
+    token: CLAUDE_CODE_OAUTH_TOKEN, "" when unset; it wins over any stored login."""
+    config_dir: str
+    token: str
+    home: str
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str], home: str) -> ClaudeSession:
+        return cls(unicodedata.normalize("NFC", env.get("CLAUDE_CONFIG_DIR") or ""),
+                   (env.get("CLAUDE_CODE_OAUTH_TOKEN") or "").strip(), home)
+
+
 class LoginExpired(Exception):
     """A browser login whose access token has expired; only Claude Code can renew it."""
 
@@ -111,6 +127,10 @@ class Account(ABC):
     @abstractmethod
     def identity(self) -> str:
         """Stable key within the provider: equal identities are the same account."""
+
+    def serves(self, session: ClaudeSession) -> bool:
+        """Whether a Claude Code session started with this environment uses this account."""
+        return False
 
     @property
     def cache_key(self) -> str:
@@ -140,6 +160,9 @@ class TokenAccount(ClaudeAccount):
 
     def token(self) -> str:
         return self._token
+
+    def serves(self, session: ClaudeSession) -> bool:
+        return session.token == self._token
 
 
 class AccountSource(Protocol):
@@ -821,6 +844,7 @@ class ShellScanner:
 
 
 import glob
+import hashlib
 import json
 import os
 import re
@@ -982,6 +1006,15 @@ def login_token(oauth: dict, clock: Clock, tr: Translator) -> str:
 
 # ---------- macOS keychain ----------
 
+def keychain_service(config_dir: str) -> str:
+    """The keychain item Claude Code keeps the login of a config dir in: the plain name
+    without CLAUDE_CONFIG_DIR, else the name plus the first 8 hex digits of the SHA-256 of the
+    value exactly as set (NFC), e.g. "Claude Code-credentials-1a2b3c4d" (Claude Code 2.1)."""
+    if not config_dir:
+        return KEYCHAIN_SERVICE
+    return KEYCHAIN_SERVICE + "-" + hashlib.sha256(config_dir.encode("utf-8")).hexdigest()[:8]
+
+
 class Keychain:
     """The macOS login keychain, through /usr/bin/security."""
 
@@ -1014,6 +1047,9 @@ class KeychainAccount(ClaudeAccount):
     @property
     def identity(self) -> str:
         return self.service
+
+    def serves(self, session: ClaudeSession) -> bool:
+        return not session.token and self.service == keychain_service(session.config_dir)
 
     def token(self) -> str:
         oauth = json.loads(self._keychain.password(self.service))["claudeAiOauth"]
@@ -1059,6 +1095,10 @@ class CredentialsFileAccount(ClaudeAccount):
     def identity(self) -> str:
         return os.path.normcase(os.path.realpath(self.path))
 
+    def serves(self, session: ClaudeSession) -> bool:
+        directory = session.config_dir or os.path.join(session.home, ".claude")
+        return not session.token and same_path(os.path.dirname(self.path), directory)
+
     def oauth(self) -> dict:
         with open(self.path, encoding="utf-8") as f:
             return json.load(f)["claudeAiOauth"]
@@ -1068,6 +1108,10 @@ class CredentialsFileAccount(ClaudeAccount):
 
     def token(self) -> str:
         return login_token(self.oauth(), self._clock, self._tr)
+
+
+def same_path(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
 
 
 class CredentialsFileSource:
@@ -1738,6 +1782,19 @@ class Presenter:
             return self._tr("left_now")
         return self._tr("left_prefix") + self.duration(left)
 
+    def session_line(self, r: AccountRow) -> str:
+        """One account for a Claude Code status line: its bar numbers, then its tightest
+        limit (the most used one) and when that resets, e.g.
+        "C 13/8/1  5-hour: 13%  (resets in 2h 15m)"."""
+        known = [w for w in r.usage.windows if w.pct is not None] if r.usage else []
+        if not known:
+            return title_token(r)
+        w = max(known, key=lambda x: (x.pct, -(x.reset or float("inf"))))
+        text = self._tr("model_line", name=self.window_name(w), pct="%d" % round(w.pct or 0))
+        if w.reset:
+            text += self._tr("reset_suffix", left=self.time_left(w.reset))
+        return "%s  %s" % (title_token(r), text)
+
     def update_items(self, tag: Optional[str]) -> List[MenuItem]:
         if not tag:
             return []
@@ -1950,21 +2007,35 @@ class UsageApp:
         self._version = version
 
     def rows(self, force: bool = False) -> List[AccountRow]:
-        return self._rows(lambda acc: self._usage.usage(acc, force=force), self._identity.detail)
+        return self._rows(self._registry.accounts(),
+                          lambda acc: self._usage.usage(acc, force=force), self._identity.detail)
 
     def cached_rows(self) -> List[AccountRow]:
         """The rows from the cache alone, however old: no probe, no profile lookup, no cache
         write, so nothing spends quota (--statusline, --json)."""
-        return self._rows(lambda acc: (self._usage.cached(acc), None), self._identity.cached_detail)
+        return self._cached_rows(self._registry.accounts())
 
     def statusline(self) -> str:
         """The bar title from the cache alone, e.g. "C 13/8/1  Cx 78/73"."""
         return self._presenter.present(self.cached_rows(), None).title
 
-    def _rows(self, usage_of: Callable[[Account], Tuple[Optional[Usage], Optional[str]]],
-              detail_of: Callable[[Account], str]) -> List[AccountRow]:
+    def session_statusline(self, session: ClaudeSession) -> str:
+        """The cached limits of the account a Claude Code session uses and when its tightest
+        limit resets (--statusline --session); the whole bar title when no account matches."""
         accounts = self._registry.accounts()
+        rows = self._cached_rows(accounts)
+        for acc, row in zip(accounts, rows):
+            if acc.serves(session):
+                return self._presenter.session_line(row)
+        return self._presenter.present(rows, None).title
 
+    def _cached_rows(self, accounts: List[Account]) -> List[AccountRow]:
+        return self._rows(accounts, lambda acc: (self._usage.cached(acc), None),
+                          self._identity.cached_detail)
+
+    def _rows(self, accounts: List[Account],
+              usage_of: Callable[[Account], Tuple[Optional[Usage], Optional[str]]],
+              detail_of: Callable[[Account], str]) -> List[AccountRow]:
         def read(acc):
             usage, error = usage_of(acc)
             # A provider that reports the email with the usage needs no profile lookup.
@@ -2944,13 +3015,18 @@ import sys
 from typing import List, Optional
 
 
-USAGE = """usage: claude-usage [--force | --statusline | --json | --update | --check-update | --tray |
+USAGE = """usage: claude-usage [--force | --statusline [--session] | --json | --update |
+                     --check-update | --tray |
                      --lang vi|en | --show LABEL | --hide LABEL | --compact on|off |
                      --colors on|off]
   (none)          print the menu for SwiftBar (macOS) or Argos (GNOME)
   --force         probe every account now, ignoring the cache
   --statusline    print the bar title as one line, from the cache only (e.g. Claude Code's
                   statusLine); never probes, so it spends no quota
+  --statusline --session
+                  only the account of the Claude Code session that runs it (matched by its
+                  CLAUDE_CONFIG_DIR or CLAUDE_CODE_OAUTH_TOKEN) and when its tightest limit
+                  resets; the whole line when no account matches. Cache only too
   --json          print every account's cached limits as JSON; never probes either
   --update        install the latest release over this file
   --check-update  ask GitHub for the latest release now (the menu then offers it)
@@ -3045,6 +3121,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         build(host).app.refresh()
     elif args == ["--statusline"]:
         write_utf8(build(host).app.statusline() + "\n")
+    elif sorted(args) == ["--session", "--statusline"]:
+        session = ClaudeSession.from_env(host.env, host.home)
+        write_utf8(build(host).app.session_statusline(session) + "\n")
     elif args == ["--json"]:
         rows = build(host).app.cached_rows()
         write_utf8(json.dumps([r.to_dict() for r in rows], indent=2, ensure_ascii=False) + "\n")

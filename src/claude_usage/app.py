@@ -7,7 +7,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Iterable, List, Optional, Sequence, Tuple, TypeVar
 
-from .domain import Account, AccountRow, Clock, Usage
+from .domain import Account, AccountRow, ClaudeSession, Clock, Usage
 from .sources import AccountRegistry
 from .updater import ReleaseChecker, is_newer
 from .usage import IdentityService, UsageService
@@ -66,21 +66,35 @@ class UsageApp:
         self._version = version
 
     def rows(self, force: bool = False) -> List[AccountRow]:
-        return self._rows(lambda acc: self._usage.usage(acc, force=force), self._identity.detail)
+        return self._rows(self._registry.accounts(),
+                          lambda acc: self._usage.usage(acc, force=force), self._identity.detail)
 
     def cached_rows(self) -> List[AccountRow]:
         """The rows from the cache alone, however old: no probe, no profile lookup, no cache
         write, so nothing spends quota (--statusline, --json)."""
-        return self._rows(lambda acc: (self._usage.cached(acc), None), self._identity.cached_detail)
+        return self._cached_rows(self._registry.accounts())
 
     def statusline(self) -> str:
         """The bar title from the cache alone, e.g. "C 13/8/1  Cx 78/73"."""
         return self._presenter.present(self.cached_rows(), None).title
 
-    def _rows(self, usage_of: Callable[[Account], Tuple[Optional[Usage], Optional[str]]],
-              detail_of: Callable[[Account], str]) -> List[AccountRow]:
+    def session_statusline(self, session: ClaudeSession) -> str:
+        """The cached limits of the account a Claude Code session uses and when its tightest
+        limit resets (--statusline --session); the whole bar title when no account matches."""
         accounts = self._registry.accounts()
+        rows = self._cached_rows(accounts)
+        for acc, row in zip(accounts, rows):
+            if acc.serves(session):
+                return self._presenter.session_line(row)
+        return self._presenter.present(rows, None).title
 
+    def _cached_rows(self, accounts: List[Account]) -> List[AccountRow]:
+        return self._rows(accounts, lambda acc: (self._usage.cached(acc), None),
+                          self._identity.cached_detail)
+
+    def _rows(self, accounts: List[Account],
+              usage_of: Callable[[Account], Tuple[Optional[Usage], Optional[str]]],
+              detail_of: Callable[[Account], str]) -> List[AccountRow]:
         def read(acc):
             usage, error = usage_of(acc)
             # A provider that reports the email with the usage needs no profile lookup.

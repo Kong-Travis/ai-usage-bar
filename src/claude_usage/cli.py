@@ -5,6 +5,7 @@ import json
 import sys
 from typing import List, Optional
 
+from .domain import ClaudeSession
 from .i18n import LANGUAGES, Translator, normalize_language
 from .infra import CliLocator
 from .notify import Notifier, macos_notifier, notify_send_notifier
@@ -14,13 +15,18 @@ from .tray import TrayBackend, TrayController, TrayNotifier, relaunch
 from .view import COLORS, COMPACT, HIDE_ACCOUNT, LANGUAGE, SHOW_ACCOUNT, Action
 from .xbar import ARGOS, SETTING_FLAGS, SWIFTBAR, XbarRenderer
 
-USAGE = """usage: claude-usage [--force | --statusline | --json | --update | --check-update | --tray |
+USAGE = """usage: claude-usage [--force | --statusline [--session] | --json | --update |
+                     --check-update | --tray |
                      --lang vi|en | --show LABEL | --hide LABEL | --compact on|off |
                      --colors on|off]
   (none)          print the menu for SwiftBar (macOS) or Argos (GNOME)
   --force         probe every account now, ignoring the cache
   --statusline    print the bar title as one line, from the cache only (e.g. Claude Code's
                   statusLine); never probes, so it spends no quota
+  --statusline --session
+                  only the account of the Claude Code session that runs it (matched by its
+                  CLAUDE_CONFIG_DIR or CLAUDE_CODE_OAUTH_TOKEN) and when its tightest limit
+                  resets; the whole line when no account matches. Cache only too
   --json          print every account's cached limits as JSON; never probes either
   --update        install the latest release over this file
   --check-update  ask GitHub for the latest release now (the menu then offers it)
@@ -115,6 +121,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         build(host).app.refresh()
     elif args == ["--statusline"]:
         write_utf8(build(host).app.statusline() + "\n")
+    elif sorted(args) == ["--session", "--statusline"]:
+        session = ClaudeSession.from_env(host.env, host.home)
+        write_utf8(build(host).app.session_statusline(session) + "\n")
     elif args == ["--json"]:
         rows = build(host).app.cached_rows()
         write_utf8(json.dumps([r.to_dict() for r in rows], indent=2, ensure_ascii=False) + "\n")

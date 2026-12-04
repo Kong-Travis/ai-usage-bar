@@ -157,6 +157,19 @@ class Presenter:
             return self._tr("left_now")
         return self._tr("left_prefix") + self.duration(left)
 
+    def session_line(self, r: AccountRow) -> str:
+        """One account for a Claude Code status line: its bar numbers, then its tightest
+        limit (the most used one) and when that resets, e.g.
+        "C 13/8/1  5-hour: 13%  (resets in 2h 15m)"."""
+        known = [w for w in r.usage.windows if w.pct is not None] if r.usage else []
+        if not known:
+            return title_token(r)
+        w = max(known, key=lambda x: (x.pct, -(x.reset or float("inf"))))
+        text = self._tr("model_line", name=self.window_name(w), pct="%d" % round(w.pct or 0))
+        if w.reset:
+            text += self._tr("reset_suffix", left=self.time_left(w.reset))
+        return "%s  %s" % (title_token(r), text)
+
     def update_items(self, tag: Optional[str]) -> List[MenuItem]:
         if not tag:
             return []

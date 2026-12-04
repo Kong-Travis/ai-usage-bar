@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import hashlib
 import time
+import unicodedata
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Protocol, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Protocol, Tuple
 
 
 class Clock(Protocol):
@@ -75,6 +76,21 @@ class Usage:
                    str(d.get("email") or ""))
 
 
+@dataclass(frozen=True)
+class ClaudeSession:
+    """The Claude Code session a status line command runs for, read from the environment
+    Claude Code gives it. config_dir: CLAUDE_CONFIG_DIR exactly as set (NFC), "" when unset.
+    token: CLAUDE_CODE_OAUTH_TOKEN, "" when unset; it wins over any stored login."""
+    config_dir: str
+    token: str
+    home: str
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str], home: str) -> ClaudeSession:
+        return cls(unicodedata.normalize("NFC", env.get("CLAUDE_CONFIG_DIR") or ""),
+                   (env.get("CLAUDE_CODE_OAUTH_TOKEN") or "").strip(), home)
+
+
 class LoginExpired(Exception):
     """A browser login whose access token has expired; only Claude Code can renew it."""
 
@@ -93,6 +109,10 @@ class Account(ABC):
     @abstractmethod
     def identity(self) -> str:
         """Stable key within the provider: equal identities are the same account."""
+
+    def serves(self, session: ClaudeSession) -> bool:
+        """Whether a Claude Code session started with this environment uses this account."""
+        return False
 
     @property
     def cache_key(self) -> str:
@@ -122,6 +142,9 @@ class TokenAccount(ClaudeAccount):
 
     def token(self) -> str:
         return self._token
+
+    def serves(self, session: ClaudeSession) -> bool:
+        return session.token == self._token
 
 
 class AccountSource(Protocol):

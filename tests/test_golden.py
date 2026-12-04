@@ -111,7 +111,12 @@ class CacheOnlyFlags(unittest.TestCase):
 
                 line = run_plugin(home, server, "--statusline")
                 rows = json.loads(run_plugin(home, server, "--json"))
+                # A Claude Code session started with work's token: only that account.
+                session = run_plugin(home, server, "--statusline", "--session",
+                                     extra_env={"CLAUDE_CODE_OAUTH_TOKEN": tok("WORK")})
                 self.assertEqual(len(server.requests), seen)
+
+        self.assertTrue(session.startswith("E 93/72/50  5 giờ: 93%  (reset sau 4"), session)
 
         self.assertEqual(line, menu.split(" |", 1)[0] + "\n")
         self.assertEqual(line, "T 0/65/1  W 93/72/50\n")
