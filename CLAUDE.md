@@ -24,6 +24,10 @@ Startup shortcut `Claude Code usage.lnk`. Only visible text and release asset na
 - Python 3.9, standard library only: macOS runs it with Apple's `/usr/bin/python3` (3.9.6).
 - User-facing text goes through `i18n.py` (Vietnamese default, English). Code, comments and docs
   are English.
+- SwiftBar on macOS 26 draws a dropdown item's `image=` inside its title text: icon-size
+  images work, a large one (a card) shows as a blank row. Any change to how the menu looks is
+  done only after a screenshot of the opened dropdown in real SwiftBar, not of the bar alone
+  (card images, reverted 2026-12-05).
 - The SwiftBar output is pinned by `tests/golden/`. Regenerate with `UPDATE_GOLDEN=1` only for
   an intended change, and check the diff line by line first.
 - Tests: `cd tests && /usr/bin/python3 -m unittest discover -p "test_*.py"`. CI runs them on
