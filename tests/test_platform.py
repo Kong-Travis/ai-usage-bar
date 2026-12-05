@@ -320,9 +320,8 @@ class FakeKeychain:
         return json.dumps({"claudeAiOauth": {"accessToken": self.tokens[service]}})
 
 
-class SessionStatuslineTest(TempHome):
-    """--statusline --session: the cached limits of the account the Claude Code session that
-    runs the command uses, found from its CLAUDE_CONFIG_DIR or CLAUDE_CODE_OAUTH_TOKEN."""
+class ClaudeDirsTest(TempHome):
+    """Helpers for flows over Claude config dirs; no tests of its own."""
 
     def login(self, rel_dir, token):
         self.write(os.path.join(rel_dir, ".credentials.json"),
@@ -337,6 +336,11 @@ class SessionStatuslineTest(TempHome):
             ClaudeSession.from_env(env, self.home))
         self.assertEqual(len(http.requests), probed)  # cache only: no probe, no profile
         return line
+
+
+class SessionStatuslineTest(ClaudeDirsTest):
+    """--statusline --session: the cached limits of the account the Claude Code session that
+    runs the command uses, found from its CLAUDE_CONFIG_DIR or CLAUDE_CODE_OAUTH_TOKEN."""
 
     def test_credentials_dirs_are_matched_by_claude_config_dir(self):
         self.write(".config/claude-usage.conf", "ci = ~/t.txt\n")
@@ -374,7 +378,7 @@ class SessionStatuslineTest(TempHome):
         self.assertEqual(other, "C 11/20  1 42/20")
 
 
-class MostRoomFlowTest(SessionStatuslineTest):
+class MostRoomFlowTest(ClaudeDirsTest):
     """The menu's most-room line and --best, from discovery through the cache."""
 
     def test_the_menu_names_it_and_best_gives_its_folder(self):
@@ -413,7 +417,7 @@ class MostRoomFlowTest(SessionStatuslineTest):
         self.assertEqual(best.config_dir, work)
 
 
-class HistoryPaceFlowTest(SessionStatuslineTest):
+class HistoryPaceFlowTest(ClaudeDirsTest):
     """The recent rate from the history reaches both the menu warning and the notification."""
 
     def test_a_burst_in_the_history_warns_in_the_menu_and_notifies(self):

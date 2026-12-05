@@ -2685,7 +2685,9 @@ class CodexReader:
 breaks the menu.
 
 Several processes write at once (SwiftBar's run every minute, the tray, --force), so each
-line goes out in one os.write on an O_APPEND descriptor, which the OS never interleaves. The
+line goes out in one os.write on an O_APPEND descriptor, which POSIX never interleaves.
+Windows emulates O_APPEND as a seek and a write, so there the writers also take turns on a
+lock (history_append). The
 file is trimmed to HISTORY_KEEP_SECONDS once its first line is HISTORY_TRIM_AFTER_SECONDS
 old, or once it outgrows HISTORY_MAX_BYTES (a bad first line, a clock set back). A line
 another process appends during a trim can be lost, which costs one sample.
@@ -2696,6 +2698,7 @@ import csv
 import io
 import json
 import os
+import threading
 import time
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
@@ -2707,6 +2710,9 @@ HISTORY_MAX_BYTES = 16 * 1024 * 1024
 # Pace reads only the end of the file: far more than 90 minutes of samples for a dozen accounts.
 HISTORY_TAIL_BYTES = 512 * 1024
 HISTORY_CSV_COLUMNS = ("time", "account", "key", "kind", "name", "pct", "reset")
+# Windows: the byte the writers lock, far past the end of the file so no read or write ever
+# touches it (Windows locks are mandatory) and below 2 GB for msvcrt.locking.
+HISTORY_LOCK_OFFSET = 0x7FFFFF00
 
 # Lines of one window: (key, kind, name) -> [(t, pct, reset)].
 Series = Dict[Tuple[str, str, str], List[Tuple[float, float, int]]]
@@ -2727,13 +2733,7 @@ class UsageHistory:
         self._series = None  # read again with this probe in it
         try:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
-            flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
-            fd = os.open(self.path, flags, 0o600)
-            try:
-                for line in lines:
-                    os.write(fd, line.encode("utf-8"))
-            finally:
-                os.close(fd)
+            history_append(self.path, lines)
             self._trim(now)
         except OSError:
             pass
@@ -2798,7 +2798,8 @@ class UsageHistory:
         text = "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in kept)
         while len(text) > HISTORY_MAX_BYTES // 2:  # still too big: keep the newer half
             text = text[text.find("\n", len(text) // 2) + 1:]
-        tmp = self.path + ".%d.tmp" % os.getpid()
+        # Probes record from parallel threads, so the name is per thread, not only per process.
+        tmp = "%s.%d.%d.tmp" % (self.path, os.getpid(), threading.get_ident())
         try:
             with open(tmp, "w", encoding="utf-8", newline="\n") as f:
                 f.write(text)
@@ -2808,6 +2809,28 @@ class UsageHistory:
                 os.remove(tmp)
             except OSError:
                 pass
+
+
+def history_append(path: str, lines: List[str]) -> None:
+    """Append lines to path, each in one write; raises OSError."""
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags, 0o600)
+    try:
+        if os.name != "nt":
+            for line in lines:
+                os.write(fd, line.encode("utf-8"))
+            return
+        import msvcrt  # Windows only
+        os.lseek(fd, HISTORY_LOCK_OFFSET, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_LOCK, 1)  # retries for about 10 s, then OSError
+        try:
+            for line in lines:
+                os.write(fd, line.encode("utf-8"))  # O_APPEND: the runtime seeks to the end
+        finally:
+            os.lseek(fd, HISTORY_LOCK_OFFSET, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    finally:
+        os.close(fd)
 
 
 def parse_history_lines(data: bytes) -> List[Dict[str, Any]]:

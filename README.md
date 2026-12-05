@@ -91,11 +91,15 @@ distribution.
   whole line.
 - With two or more Claude accounts, a gray line under them names the one with the most room left:
   the lowest tightest limit at the current pace, leaving out used-up accounts, Codex and
-  Antigravity. `--best` prints that account's config folder from the cache, e.g.
-  `CLAUDE_CONFIG_DIR="$(/usr/bin/python3 ~/.config/swiftbar/claude-usage.1m.py --best)" claude`.
-  It exits 1 when that account is a token, which has no folder. On macOS the default login
-  (`~/.claude`) belongs to plain `claude` only: setting `CLAUDE_CONFIG_DIR`, even to
-  `~/.claude`, makes Claude Code look for another keychain item.
+  Antigravity. `--best` prints that account's config folder from the cache, and exits 1 when
+  that account is a token, which has no folder. On macOS the default login (`~/.claude`)
+  belongs to plain `claude` only: setting `CLAUDE_CONFIG_DIR`, even to `~/.claude`, makes
+  Claude Code look for another keychain item. So start it like this:
+
+  ```sh
+  d="$(/usr/bin/python3 ~/.config/swiftbar/claude-usage.1m.py --best)" &&
+    if [ "$d" = "$HOME/.claude" ]; then claude; else CLAUDE_CONFIG_DIR="$d" claude; fi
+  ```
 
 - History: every check of an account appends its numbers to
   `~/.cache/claude-usage/history.jsonl` (about 8 days are kept). Once it holds at least 3
@@ -157,7 +161,8 @@ The code lives in `src/claude_usage/` (Python 3.9, standard library only):
 | `usage.py` | reading Claude limits from the API, caching, profile email |
 | `codex.py` | Codex accounts (`~/.codex`, `CODEX_HOME`, `~/.codex-*`) and the `codex app-server` reader |
 | `antigravity.py` | the `agy` account and the `agy -p /usage` reader |
-| `pace.py` | pace and run-out projection ("will run out before the reset") |
+| `pace.py` | pace and run-out projection ("will run out before the reset"), most-room ranking |
+| `history.py` | the local probe history (`history.jsonl`) behind the recent rate and `--history` |
 | `notify.py` | notifications: on pace to run out, 90%, 100%, available again |
 | `updater.py` | release check and self-update |
 | `view.py`, `i18n.py` | the menu model and its Vietnamese / English text |
