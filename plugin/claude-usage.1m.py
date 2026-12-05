@@ -654,12 +654,6 @@ CATALOG: Dict[str, Dict[str, str]] = {
     "model_line": {VI: "{name}: {pct}%", EN: "{name}: {pct}%"},
     "no_limit_line": {VI: "{name}: không giới hạn", EN: "{name}: no limit"},
     "reset_suffix": {VI: "  (reset {left})", EN: "  (resets {left})"},
-    # On an account card, under a limit's name. {left}: "sau 2 giờ" / "in 2h".
-    "card_reset": {VI: "Reset {left}", EN: "Resets {left}"},
-    "card_no_limit": {VI: "Không giới hạn", EN: "No limit"},
-    # The badge of a card whose most-used limit has reached warn / crit.
-    "level_warn": {VI: "Cảnh báo", EN: "Warning"},
-    "level_crit": {VI: "Nguy cấp", EN: "Critical"},
     # Under a window line, only when the limit needs attention. {left}: "1 giờ 20 phút" /
     # "1h 20m" for pace_runs_out, "sau 2 giờ" / "in 2h" for pace_exhausted.
     "pace_runs_out": {VI: "Theo đà này sẽ hết sau ~{left}, trước khi reset",
@@ -705,7 +699,6 @@ CATALOG: Dict[str, Dict[str, str]] = {
     "collapse": {VI: "Thu gọn (chỉ hiện biểu tượng)", EN: "Collapse to an icon"},
     "expand": {VI: "Mở rộng (hiện số liệu)", EN: "Expand (show the numbers)"},
     "color_by_level": {VI: "Tô màu số liệu theo mức", EN: "Color the numbers by level"},
-    "show_cards": {VI: "Hiện dạng thẻ", EN: "Show as cards"},
     # Shown in the language it switches to (see Presenter.language_item).
     "switch_language": {VI: "Chuyển sang tiếng Việt", EN: "Switch to English"},
     "quit": {VI: "Thoát", EN: "Quit"},
@@ -900,7 +893,6 @@ class UserConfig:
         hide = c-m, c-nsc               accounts (by label) left out of the bar title
         compact = on                    show only an icon in the bar
         colors = on                     color the numbers by level too, not only the icons
-        cards = off                     macOS: plain lines instead of account cards and the bar meter
         warn = 70                       percent at which a limit turns yellow (green below)
         crit = 90                       percent at which it turns orange and notifies
         notify = off                    no notifications
@@ -911,7 +903,6 @@ class UserConfig:
     hidden: Tuple[str, ...] = ()
     compact: bool = False
     colors: bool = False
-    cards: bool = True
     warn: int = WARN_PCT
     crit: int = CRIT_PCT
     notify: bool = True
@@ -942,8 +933,6 @@ class UserConfig:
                 fields["compact"] = is_on(val)
             elif key == COLORS_KEY:
                 fields["colors"] = is_on(val)
-            elif key == CARDS_KEY:
-                fields["cards"] = not is_off(val)
             elif key == "notify":
                 fields["notify"] = not is_off(val)
             elif key in ("warn", "crit") and val.isdigit() and 0 < int(val) <= 100:
@@ -959,7 +948,7 @@ class UserConfig:
         return cfg
 
 
-HIDE_KEY, COMPACT_KEY, COLORS_KEY, CARDS_KEY = "hide", "compact", "colors", "cards"
+HIDE_KEY, COMPACT_KEY, COLORS_KEY = "hide", "compact", "colors"
 
 
 def is_off(value: str) -> bool:
@@ -1779,10 +1768,7 @@ CHECK_UPDATE = "check_update"  # ask GitHub for the latest release now, then red
 SHOW_ACCOUNT, HIDE_ACCOUNT, COMPACT = "show_account", "hide_account", "compact"
 # Color the bar numbers and limit lines by level (value: "on" or "off"; off by default).
 COLORS = "colors"
-# Draw each account as a card and the bar as a meter, where the frontend can (value: "on" or
-# "off"; on by default).
-CARDS = "cards"
-SETTINGS = (LANGUAGE, SHOW_ACCOUNT, HIDE_ACCOUNT, COMPACT, COLORS, CARDS)
+SETTINGS = (LANGUAGE, SHOW_ACCOUNT, HIDE_ACCOUNT, COMPACT, COLORS)
 GRAY, GREEN = "gray", "#2e7d32"
 # Limit levels: below warn, from warn, from crit. Tuned for a dark background (the GNOME top
 # bar, a dark menu); frontends that know the appearance map each one to their own shade.
@@ -1797,34 +1783,6 @@ class Action:
 
 
 @dataclass(frozen=True)
-class CardLimit:
-    """One limit on an account card. pct None: the plan has no such limit. value: "73%", or
-    "Không giới hạn" without pct. reset: "Reset sau 2 giờ" / "Resets in 2h", "" when unknown.
-    color: its level color, None without pct. hot: at the current rate it runs out before the
-    reset."""
-    name: str
-    pct: Optional[float]
-    value: str
-    reset: str = ""
-    color: Optional[str] = None
-    hot: bool = False
-
-
-@dataclass(frozen=True)
-class Card:
-    """An account drawn as one card: the same facts as its head and limit lines.
-    badge: the level word of its most-used limit ("Cảnh báo", "Nguy cấp"), "" below warn;
-    badge_color: that level's color. note: shown instead of limits ("Không đọc được hạn mức")."""
-    short: str
-    label: str
-    detail: str
-    limits: Tuple[CardLimit, ...]
-    badge: str = ""
-    badge_color: Optional[str] = None
-    note: str = ""
-
-
-@dataclass(frozen=True)
 class MenuItem:
     text: str = ""
     color: Optional[str] = None
@@ -1835,10 +1793,6 @@ class MenuItem:
     # A semantic icon: a provider key (CLAUDE, CODEX, AGY) or WARNING_ICON. The xbar renderer
     # maps it to a SwiftBar / Argos icon; the tray frontends ignore it.
     icon: Optional[str] = None
-    # The account card that stands in for the items marked in_card, when the frontend can draw
-    # it; a frontend that cannot skips this item and shows those items instead.
-    card: Optional[Card] = None
-    in_card: bool = False
 
 
 SEPARATOR = MenuItem(separator=True)
@@ -1856,8 +1810,6 @@ class Menu:
     # Color text with the level colors too. Off, they tint icons only and text keeps the
     # system color (colored numbers were too glaring for some users).
     colored: bool = False
-    # Draw the account cards and a meter of the worst limit in the bar, where the frontend can.
-    cards: bool = False
 
 
 WARNING_ICON = "warning"
@@ -1912,11 +1864,9 @@ class Presenter:
     def __init__(self, clock: Clock, tr: Translator, version: str, repo_url: str, warn: float,
                  crit: float, max_in_title: int, show_support: bool = False,
                  hidden: Iterable[str] = (), compact: bool = False, colored: bool = False,
-                 pace: Optional[Callable[[str, Window], Optional[Pace]]] = None,
-                 cards: Optional[bool] = None):
+                 pace: Optional[Callable[[str, Window], Optional[Pace]]] = None):
         """hidden: labels of the accounts left out of the bar title. compact: icon-only bar.
-        colored: level colors on the text, not only on icons. cards: account cards on or off,
-        None for a frontend that cannot draw them (no setting offered). pace: (cache key, Window) ->
+        colored: level colors on the text, not only on icons. pace: (cache key, Window) ->
         its Pace (UsageHistory.pace); without it, the average since the window started.
         max_in_title: up to this many visible accounts show every number in the bar; up to
         twice as many show each account's highest number; more show the single highest."""
@@ -1924,7 +1874,6 @@ class Presenter:
         self._hidden = frozenset(hidden)
         self._compact = compact
         self._colored = colored
-        self._cards = cards
         self._show_support = show_support
         self._tr = tr
         self._version = version
@@ -2053,9 +2002,6 @@ class Presenter:
             items.append(MenuItem(tr("support"), action=Action(OPEN, self._repo_url + "#support")))
         if not self._compact:
             items.append(MenuItem(tr("collapse"), action=Action(COMPACT, value="on")))
-        if self._cards is not None:
-            items.append(MenuItem(tr("show_cards"), checked=self._cards,
-                                  action=Action(CARDS, value="off" if self._cards else "on")))
         items.append(MenuItem(tr("color_by_level"), checked=self._colored,
                               action=Action(COLORS, value="off" if self._colored else "on")))
         items.append(self.language_item())
@@ -2064,7 +2010,7 @@ class Presenter:
                                   action=Action(CHECK_UPDATE)))
         items.append(MenuItem(tr("refresh_now"), action=Action(REFRESH)))
         return Menu(title, self.color(worst), bool(new_tag), worst, tuple(items), compact,
-                    self._colored, bool(self._cards))
+                    self._colored)
 
     def most_room(self, rows: Sequence[AccountRow]) -> Optional[AccountRow]:
         """The Claude account with the most room left (pace.most_room)."""
@@ -2082,9 +2028,10 @@ class Presenter:
             return w.name or "?"
         return "%s (%s)" % (w.name, w.kind) if w.name else w.kind
 
-    def pace_item(self, w: Window, pace: Optional[Pace]) -> Optional[MenuItem]:
+    def pace_item(self, r: AccountRow, w: Window) -> Optional[MenuItem]:
         """A warning under a window line, only when it calls for action: the limit is used up,
         or the current rate uses it up before the reset."""
+        pace = self._pace(r.key, w)
         if pace is None:
             return None
         if pace.exhausted:
@@ -2099,42 +2046,29 @@ class Presenter:
         return MenuItem(text, color=color, size=11, icon=WARNING_ICON)
 
     def account_items(self, r: AccountRow) -> List[MenuItem]:
-        """The account's lines. With cards on, a card item comes first and the head and limit
-        lines it repeats are marked in_card; warnings, errors and the bar toggle stay lines."""
         u = r.usage
-        plan = "(%s)" % u.plan if u is not None and u.plan else ""
         head = "%s: %s" % (r.short, r.label)
         if r.detail:
             head += " - " + r.detail
-        if plan:
-            head += " " + plan
+        if u is not None and u.plan:
+            head += " (%s)" % u.plan
         tr = self._tr
-        carded = bool(self._cards)
-        items = [MenuItem(head, size=13, in_card=carded)]
-        limits: List[CardLimit] = []
-        note = ""
+        items = [MenuItem(head, size=13)]
         if u is None:
-            note = tr("usage_unreadable")
-            items.append(MenuItem(note, color=GRAY, in_card=carded))
+            items.append(MenuItem(tr("usage_unreadable"), color=GRAY))
         else:
             for w in u.windows:
                 name = self.window_name(w)
                 if w.pct is None:  # the plan has no such limit
-                    items.append(MenuItem(tr("no_limit_line", name=name), in_card=carded))
-                    limits.append(CardLimit(name, None, tr("card_no_limit")))
+                    items.append(MenuItem(tr("no_limit_line", name=name)))
                     continue
                 text = tr("model_line", name=name, pct="%d" % round(w.pct))
                 if w.reset:  # 0: unknown
                     text += tr("reset_suffix", left=self.time_left(w.reset))
-                items.append(MenuItem(text, color=self.color(w.pct), in_card=carded))
-                pace = self._pace(r.key, w)
-                warning = self.pace_item(w, pace)
+                items.append(MenuItem(text, color=self.color(w.pct)))
+                warning = self.pace_item(r, w)
                 if warning:
                     items.append(warning)
-                hot = bool(pace and not pace.exhausted and pace.run_out_at is not None)
-                reset = tr("card_reset", left=self.time_left(w.reset)) if w.reset else ""
-                limits.append(CardLimit(name, w.pct, "%d%%" % round(w.pct), reset,
-                                        self.color(w.pct), hot))
             if r.error:
                 items.append(MenuItem(tr("stale_data"), color=GRAY, size=11))
         if r.error:
@@ -2143,18 +2077,7 @@ class Presenter:
         items.append(MenuItem(tr("show_in_bar"), checked=shown,
                               action=Action(HIDE_ACCOUNT if shown else SHOW_ACCOUNT, value=r.label)))
         items.append(SEPARATOR)
-        if not carded:
-            return items
-        return [MenuItem(head, card=self.card(r, " ".join(x for x in (r.detail, plan) if x),
-                                              limits, note))] + items
-
-    def card(self, r: AccountRow, detail: str, limits: List[CardLimit], note: str) -> Card:
-        """The card of an account, badged with the level of its most-used limit from warn up."""
-        known = [x.pct for x in limits if x.pct is not None]
-        worst = max(known) if known else None
-        level = self.color(worst) if worst is not None and worst >= self._warn else None
-        badge = self._tr("level_crit" if level == CRIT_COLOR else "level_warn") if level else ""
-        return Card(r.short, r.label, detail, tuple(limits), badge, level, note)
+        return items
 
 
 # ---------- claude_usage/app.py ----------
@@ -2287,274 +2210,6 @@ class UsageApp:
         """fresh: ask GitHub now (Check for updates) instead of trusting the hourly cache."""
         tag = self._releases.latest(fresh=fresh)
         return tag if is_newer(tag, self._version) else None
-
-
-# ---------- claude_usage/cards.py ----------
-
-"""Account cards and the bar meter as PNG images for SwiftBar, drawn by AppKit (macOS).
-
-Python's standard library cannot draw text, so the drawing runs in osascript's JavaScript for
-Automation with the system font, once per menu, for a light and a dark appearance. Anything that
-goes wrong returns None and the menu falls back to its text lines.
-"""
-
-
-import json
-import subprocess
-from dataclasses import dataclass
-from typing import Any, Callable, Dict, Optional, Sequence, Tuple
-
-
-OSASCRIPT = "/usr/bin/osascript"
-PAINT_TIMEOUT = 20
-CARD_LEVELS = {OK_COLOR: "ok", WARN_COLOR: "warn", CRIT_COLOR: "crit"}
-
-
-@dataclass(frozen=True)
-class Painted:
-    """Base64 PNGs, each a (light appearance, dark appearance) pair."""
-    cards: Tuple[Tuple[str, str], ...]  # one per card, in order
-    meter: Optional[Tuple[str, str]]    # the bar meter, None when none was asked for
-
-
-class CardPainter:
-    """Paints cards through osascript (run: subprocess.run, or a fake in tests)."""
-
-    def __init__(self, warn: float, crit: float, run: Callable[..., Any] = subprocess.run,
-                 osascript: str = OSASCRIPT):
-        """warn, crit: where the bar meter turns yellow and orange."""
-        self._warn = warn
-        self._crit = crit
-        self._run = run
-        self._osascript = osascript
-
-    def paint(self, cards: Sequence[Card], meter: Optional[float],
-              colored: bool) -> Optional[Painted]:
-        """meter: the percentage the bar meter shows, None for no meter. colored: the big
-        numbers take their level color, as the menu text does with colors on."""
-        spec = {"cards": [card_spec(c) for c in cards], "meter": meter, "colored": colored,
-                "warn": self._warn, "crit": self._crit}
-        try:
-            out = self._run([self._osascript, "-l", "JavaScript", "-e", PAINT_SCRIPT,
-                             json.dumps(spec)], capture_output=True, text=True,
-                            timeout=PAINT_TIMEOUT)
-            if out.returncode != 0:
-                return None
-            data = json.loads(out.stdout)
-            images = tuple((str(a), str(b)) for a, b in data["cards"])
-            gauge = data.get("meter")
-        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
-            return None
-        if len(images) != len(cards) or not all(a and b for a, b in images):
-            return None
-        return Painted(images, (str(gauge[0]), str(gauge[1])) if gauge else None)
-
-
-def card_spec(card: Card) -> Dict[str, Any]:
-    """A card as the drawing script reads it: texts and level names, no colors."""
-    return {"short": card.short, "label": card.label, "detail": card.detail,
-            "badge": card.badge, "badgeLevel": CARD_LEVELS.get(card.badge_color or "", ""),
-            "note": card.note,
-            "limits": [{"name": x.name, "pct": x.pct, "value": x.value, "reset": x.reset,
-                        "level": CARD_LEVELS.get(x.color or "", ""), "hot": x.hot}
-                       for x in card.limits]}
-
-
-# Layout in points, drawn at 2x. Colors: light and dark shades of the Figma design (file "AI
-# Usage", section "SwiftBar menu - cards"); the levels match xbar.SWIFTBAR_COLORS.
-PAINT_SCRIPT = r"""
-ObjC.import('AppKit');
-var PAL = {
-  card: ['#FFFFFF', '#3A3A3C'], line: ['#DCDCE0', '#48484A'], text: ['#1D1D1F', '#F5F5F7'],
-  text2: ['#6E6E73', '#AEAEB2'], track: ['#E3E3E8', '#505054'],
-  ok: ['#248A3D', '#30D158'], warn: ['#B8860B', '#FFD60A'], crit: ['#C93400', '#FF9F0A'],
-  warnSoft: ['#FFF3D1', '#4A3F12'], critSoft: ['#FFE6D9', '#4D2C10'],
-  warnInk: ['#7A5800', '#FFD60A'], critInk: ['#A12A00', '#FF9F0A']
-};
-var W = 340, PADX = 14, PADT = 10, PADB = 12, GAP = 10, SCALE = 2;
-var MEDIUM = 0.23, SEMIBOLD = 0.3, BOLD = 0.4;
-
-function color(hex, alpha) {
-  var n = parseInt(hex.slice(1), 16);
-  return $.NSColor.colorWithSRGBRedGreenBlueAlpha(((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255,
-                                                  (n & 255) / 255, alpha === undefined ? 1 : alpha);
-}
-// The color at pct along stops [[pct, hex], ...], blended between its two neighbours.
-function mix(stops, pct) {
-  for (var i = 1; i < stops.length; i++) {
-    var a = stops[i - 1], b = stops[i];
-    if (pct <= b[0]) {
-      var t = b[0] > a[0] ? (pct - a[0]) / (b[0] - a[0]) : 1;
-      var x = parseInt(a[1].slice(1), 16), y = parseInt(b[1].slice(1), 16);
-      var ch = function (s) { return (((x >> s) & 255) * (1 - t) + ((y >> s) & 255) * t) / 255; };
-      return $.NSColor.colorWithSRGBRedGreenBlueAlpha(ch(16), ch(8), ch(0), 1);
-    }
-  }
-  return color(stops[stops.length - 1][1]);
-}
-function font(size, weight, digits) {
-  return digits ? $.NSFont.monospacedDigitSystemFontOfSizeWeight(size, weight)
-                : $.NSFont.systemFontOfSizeWeight(size, weight);
-}
-function attrs(f, c) {
-  var p = $.NSMutableParagraphStyle.alloc.init;
-  p.setLineBreakMode($.NSLineBreakByTruncatingTail);
-  var d = $.NSMutableDictionary.alloc.init;
-  d.setObjectForKey(f, $.NSFontAttributeName);
-  d.setObjectForKey(c, $.NSForegroundColorAttributeName);
-  d.setObjectForKey(p, $.NSParagraphStyleAttributeName);
-  return d;
-}
-// NSAttributedString does not bridge to JXA; an NSString drawn with its attributes does.
-function str(s, f, c) { return {s: $(s), a: attrs(f, c)}; }
-function width(t) { return t.s.sizeWithAttributes(t.a).width; }
-function symbol(name, size, c) {
-  try {
-    var img = $.NSImage.imageWithSystemSymbolNameAccessibilityDescription(name, $(name));
-    if (!img || img.isNil()) return null;
-    img = img.imageWithSymbolConfiguration(
-      $.NSImageSymbolConfiguration.configurationWithPointSizeWeight(size, SEMIBOLD));
-    var s = img.size, out = $.NSImage.alloc.initWithSize(s), r = $.NSMakeRect(0, 0, s.width, s.height);
-    out.lockFocus;
-    img.drawInRect(r);
-    c.set;
-    $.NSRectFillUsingOperation(r, $.NSCompositingOperationSourceAtop);
-    out.unlockFocus;
-    return out;
-  } catch (e) { return null; }
-}
-
-// Measured layout of one card, the same for both appearances.
-function layout(card) {
-  var rows = [], y = PADT + 20;
-  if (card.note) { rows.push({kind: 'note', top: y + GAP}); y += GAP + 18; }
-  card.limits.forEach(function (l) {
-    var top = y + GAP;
-    if (l.pct === null) { rows.push({kind: 'none', top: top, l: l}); y = top + 18; return; }
-    rows.push({kind: 'limit', top: top, l: l});
-    y = top + 24 + 5 + 6;  // one line (name, reset, %), a gap, the bar
-  });
-  return {rows: rows, h: y + PADB};
-}
-
-function bitmap(w, h, draw) {
-  var rep = $.NSBitmapImageRep.alloc.initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(
-    null, w * SCALE, h * SCALE, 8, 4, true, false, $.NSDeviceRGBColorSpace, 0, 0);
-  rep.size = $.NSMakeSize(w, h);
-  $.NSGraphicsContext.saveGraphicsState;
-  $.NSGraphicsContext.setCurrentContext($.NSGraphicsContext.graphicsContextWithBitmapImageRep(rep));
-  draw();
-  $.NSGraphicsContext.restoreGraphicsState;
-  return rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $({}))
-            .base64EncodedStringWithOptions(0).js;
-}
-
-function paintCard(card, dark, colored) {
-  var k = dark ? 1 : 0, P = function (n) { return color(PAL[n][k]); };
-  var L = layout(card), H = L.h;
-  function Y(top, h) { return H - top - h; }
-  function rect(x, top, w, h, r, fill) {
-    fill.setFill;
-    $.NSBezierPath.bezierPathWithRoundedRectXRadiusYRadius($.NSMakeRect(x, Y(top, h), w, h), r, r).fill;
-  }
-  function text(t, x, top, w, h) {
-    if (w > 0) t.s.drawInRectWithAttributes($.NSMakeRect(x, Y(top, h), w, h), t.a);
-  }
-  function icon(img, x, top, h) {
-    if (!img) return 0;
-    var s = img.size;
-    img.drawInRect($.NSMakeRect(x, Y(top + (h - s.height) / 2, s.height), s.width, s.height));
-    return s.width;
-  }
-  return bitmap(W, H, function () {
-    var box = $.NSBezierPath.bezierPathWithRoundedRectXRadiusYRadius($.NSMakeRect(0.5, 0.5, W - 1, H - 1), 12, 12);
-    P('card').setFill; box.fill;
-    P('line').setStroke; box.setLineWidth(1); box.stroke;
-    var inner = W - 2 * PADX, right = W - PADX, badgeW = 0;
-    if (card.badge) {
-      var lv = card.badgeLevel === 'crit' ? 'crit' : 'warn';
-      var bt = str(card.badge, font(12, SEMIBOLD), P(lv + 'Ink'));
-      var bi = symbol(lv === 'crit' ? 'xmark.octagon.fill' : 'exclamationmark.triangle.fill', 11, P(lv + 'Ink'));
-      var iw = bi ? bi.size.width + 4 : 0;
-      badgeW = 6 + iw + width(bt) + 8;
-      rect(right - badgeW, PADT - 1, badgeW, 22, 6, P(lv + 'Soft'));
-      icon(bi, right - badgeW + 6, PADT - 1, 22);
-      text(bt, right - badgeW + 6 + iw, PADT + 2, width(bt) + 2, 16);
-    }
-    var room = inner - (badgeW ? badgeW + 8 : 0), x0 = PADX;
-    [str(card.short, font(13, BOLD), P('text')), str(card.label, font(13, MEDIUM), P('text')),
-     card.detail ? str(card.detail, font(12, 0), P('text2')) : null].forEach(function (t) {
-      if (!t || room <= 0) return;
-      var w = Math.min(width(t) + 1, room);
-      text(t, x0, PADT + (t.a.objectForKey($.NSFontAttributeName).pointSize < 13 ? 2 : 1), w, 18);
-      x0 += w + 6; room -= w + 6;
-    });
-    var clock = symbol('clock', 10, P('text2')), flame = symbol('flame.fill', 11, P('crit'));
-    L.rows.forEach(function (row) {
-      if (row.kind === 'note') { text(str(card.note, font(13, 0), P('text2')), PADX, row.top, inner, 18); return; }
-      var l = row.l;
-      if (row.kind === 'none') {
-        var v = str(l.value, font(13, 0), P('text2'));
-        text(str(l.name, font(13, MEDIUM), P('text')), PADX, row.top, inner - width(v) - 8, 18);
-        text(v, right - width(v) - 1, row.top, width(v) + 2, 18);
-        return;
-      }
-      var lv = l.level || 'ok';
-      var pct = str(l.value, font(20, BOLD, true), colored ? P(lv) : P('text'));
-      var pw = width(pct);
-      text(pct, right - pw - 1, row.top - 1, pw + 2, 26);
-      var end = right - pw - 10;  // the name and the reset stay left of the %
-      var nm = str(l.name, font(13, MEDIUM), P('text')), nw = Math.min(width(nm) + 1, end - PADX);
-      text(nm, PADX, row.top + 4, nw, 17);
-      var x = PADX + nw + 10;
-      if (l.reset && end - x > 40) {
-        x += icon(clock, x, row.top + 4, 17) + 4;
-        var r = str(l.reset, font(12, 0), P('text2'));
-        var rw = Math.min(width(r) + 1, end - x - (l.hot ? 18 : 0));
-        text(r, x, row.top + 5, rw, 16);
-        x += rw + 4;
-      }
-      if (l.hot && end - x >= 12) icon(flame, x, row.top + 4, 17);
-      var by = row.top + 24 + 5;
-      rect(PADX, by, inner, 6, 3, P('track'));
-      var fw = Math.max(0, Math.min(1, l.pct / 100)) * inner;
-      if (fw > 0) rect(PADX, by, Math.max(6, fw), 6, 3, P(lv));
-    });
-  });
-}
-
-// The bar meter: a capsule filled up to pct, green into yellow at warn and orange at crit.
-function paintMeter(pct, warn, crit, dark) {
-  var k = dark ? 1 : 0, w = 28, h = 9;
-  return bitmap(w + 3, h, function () {  // 3 clear points keep the numbers off the meter
-    var shape = $.NSBezierPath.bezierPathWithRoundedRectXRadiusYRadius($.NSMakeRect(0, 0, w, h), h / 2, h / 2);
-    (dark ? $.NSColor.colorWithWhiteAlpha(1, 0.28) : $.NSColor.colorWithWhiteAlpha(0, 0.18)).setFill;
-    shape.fill;
-    var fw = Math.max(0, Math.min(1, pct / 100)) * w;
-    if (fw <= 0) return;
-    $.NSGraphicsContext.saveGraphicsState;
-    shape.addClip;
-    $.NSBezierPath.clipRect($.NSMakeRect(0, 0, Math.max(h, fw), h));
-    // initWithColorsAndLocations is variadic, which JXA cannot call: evenly spaced stops instead.
-    var stops = [[0, PAL.ok[k]], [Math.max(0, warn - 15), PAL.ok[k]], [warn, PAL.warn[k]],
-                 [crit, PAL.crit[k]], [100, PAL.crit[k]]], colors = [];
-    for (var i = 0; i <= 20; i++) colors.push(mix(stops, i * 5));
-    $.NSGradient.alloc.initWithColors($(colors)).drawInRectAngle($.NSMakeRect(0, 0, w, h), 0);
-    $.NSGraphicsContext.restoreGraphicsState;
-  });
-}
-
-function run(argv) {
-  var spec = JSON.parse(argv[0]);
-  var out = {cards: spec.cards.map(function (c) {
-    return [paintCard(c, false, spec.colored), paintCard(c, true, spec.colored)];
-  }), meter: null};
-  if (spec.meter !== null && spec.meter !== undefined)
-    out.meter = [paintMeter(spec.meter, spec.warn, spec.crit, false),
-                 paintMeter(spec.meter, spec.warn, spec.crit, true)];
-  return JSON.stringify(out);
-}
-"""
 
 
 # ---------- claude_usage/notify.py ----------
@@ -3204,7 +2859,7 @@ def local_time(epoch: float) -> str:
 import os
 import sys
 from dataclasses import dataclass
-from typing import Dict, List, Mapping, Optional, Tuple
+from typing import Dict, List, Mapping, Tuple
 
 
 MACOS, LINUX, WINDOWS = "macos", "linux", "windows"
@@ -3297,13 +2952,11 @@ class Services:
     updater: SelfUpdater
     tr: Translator
     history: UsageHistory
-    painter: Optional[CardPainter] = None  # draws the account cards; None: text lines only
 
 
 def build(host: Host, clock: Clock = None, http: HttpClient = None,
-          notifier: Notifier = None, cards: bool = False) -> Services:
-    """notifier: how this frontend shows desktop notifications; none by default. cards: the
-    frontend can draw account cards, so the menu offers them (the `cards` setting)."""
+          notifier: Notifier = None) -> Services:
+    """notifier: how this frontend shows desktop notifications; none by default."""
     clock = clock or SystemClock()
     http = http or UrllibHttpClient()
     endpoints = Endpoints.from_env(host.env)
@@ -3315,8 +2968,7 @@ def build(host: Host, clock: Clock = None, http: HttpClient = None,
     history = UsageHistory(host.cache_dir, clock)
     presenter = Presenter(clock, tr, VERSION, REPO_URL, config.warn, config.crit, MAX_IN_TITLE,
                           SHOW_SUPPORT, hidden=config.hidden, compact=config.compact,
-                          colored=config.colors, pace=history.pace,
-                          cards=config.cards if cards else None)
+                          colored=config.colors, pace=history.pace)
     # Alerts use the same crit as the orange (critical) color, so a notification matches what the bar shows.
     alerts = LimitAlerts(notifier if notifier and config.notify else NullNotifier(), cache, tr,
                          config.crit, presenter.time_left, presenter.window_name, clock,
@@ -3334,12 +2986,7 @@ def build(host: Host, clock: Clock = None, http: HttpClient = None,
     )
     updater = SelfUpdater(http, releases, endpoints.github_raw, REPO, PLUGIN_PATH_IN_REPO, VERSION,
                           host.self_path)
-    # Cards are drawn by AppKit, so only on macOS. CLAUDE_USAGE_OSASCRIPT: another osascript
-    # (tests point it nowhere to pin the text lines the cards fall back to).
-    painter = (CardPainter(config.warn, config.crit,
-                           osascript=host.env.get("CLAUDE_USAGE_OSASCRIPT", OSASCRIPT))
-               if cards and config.cards and host.os_name == MACOS else None)
-    return Services(app, updater, tr, history, painter)
+    return Services(app, updater, tr, history)
 
 
 # ---------- claude_usage/tray.py ----------
@@ -3552,14 +3199,14 @@ def relaunch(argv: Optional[Sequence[str]] = None, executable: Optional[str] = N
 """Text output for SwiftBar (macOS) and Argos (GNOME), both BitBar-compatible."""
 
 
-from typing import Iterator, List, Optional, Protocol, Sequence, Tuple
+from typing import List
 
 
 SWIFTBAR, ARGOS = "swiftbar", "argos"
 CLI_FLAGS = {REFRESH: "--force", UPDATE: "--update", CHECK_UPDATE: "--check-update"}
 # Settings take one value: the language, the account label, or on / off.
 SETTING_FLAGS = {LANGUAGE: "--lang", SHOW_ACCOUNT: "--show", HIDE_ACCOUNT: "--hide",
-                 COMPACT: "--compact", COLORS: "--colors", CARDS: "--cards"}
+                 COMPACT: "--compact", COLORS: "--colors"}
 # The icon of the compact bar. CoreGlyphs' name_availability.plist lists "speedometer" in the
 # 2019 set (macOS 10.15) and name_aliases.strings maps it to gauge.with.dots.needle.67percent,
 # so it resolves on Big Sur, the oldest macOS with sfimage, and on every later one.
@@ -3597,69 +3244,28 @@ def xbar_quote(value: str) -> str:
     return "'%s'" % value if '"' in value else '"%s"' % value
 
 
-ImagePair = Tuple[str, str]  # base64 PNGs: light appearance, dark appearance
-CARD_ROW_COLOR = "gray"  # any color: it only keeps the card's menu item enabled
-
-
-class CardImages(Protocol):
-    """What the renderer needs from a painter's result (cards.Painted)."""
-    cards: Tuple[ImagePair, ...]
-    meter: Optional[ImagePair]
-
-
-class Painter(Protocol):
-    """Draws account cards and the bar meter as images (cards.CardPainter); None on failure."""
-
-    def paint(self, cards: Sequence[Card], meter: Optional[float],
-              colored: bool) -> Optional[CardImages]: ...
-
-
 class XbarRenderer:
     """Renders a Menu as BitBar plugin output.
 
     self_path is the plugin file, which the menu runs again for its refresh and update items.
-    painter: draws the account cards (SwiftBar on macOS); without one, or when it fails, the
-    menu keeps the text lines the cards stand in for.
     """
 
-    def __init__(self, self_path: str, flavor: str = SWIFTBAR, painter: Optional[Painter] = None):
+    def __init__(self, self_path: str, flavor: str = SWIFTBAR):
         self._self_path = self_path
         self._flavor = flavor
-        self._painter = painter if flavor == SWIFTBAR else None
 
     def render(self, menu: Menu) -> str:
-        painted = self.paint(menu)
-        images: Optional[Iterator[ImagePair]] = iter(painted.cards) if painted else None
-        lines = [self.title(menu, painted.meter if painted else None), "---"]
+        lines = [self.title(menu), "---"]
         for item in menu.items:
             if item.action and item.action.kind == QUIT:
                 continue  # the host app has its own quit
-            if item.card is not None:
-                if images is not None:
-                    # SwiftBar disables an item without an action or a color, and AppKit
-                    # fades a disabled item's image; a color keeps the card at full strength.
-                    lines.append("| image=%s,%s color=%s" % (next(images) + (CARD_ROW_COLOR,)))
-                continue
-            if item.in_card and images is not None:
-                continue  # drawn on the card
             lines.append("---" if item.separator else self.item(item, menu.colored))
         return "\n".join(lines) + "\n"
 
-    def paint(self, menu: Menu) -> Optional[CardImages]:
-        """The card images of the menu and its bar meter, None to keep the text lines."""
-        cards = [i.card for i in menu.items if i.card is not None]
-        if not self._painter or not menu.cards or not cards:
-            return None
-        # SwiftBar draws one header image: the update icon wins over the meter, as does compact.
-        meter = None if menu.compact or menu.update_available else menu.worst
-        return self._painter.paint(cards, meter, menu.colored)
-
-    def title(self, menu: Menu, meter: Optional[ImagePair] = None) -> str:
+    def title(self, menu: Menu) -> str:
         if menu.compact:
             return self.compact_title(menu)
         line = menu.title + " |"
-        if meter:  # the meter of the worst limit, left of the numbers
-            line += " image=%s,%s" % meter
         if menu.colored and menu.title_color:
             line += " color=" + self.color(menu.title_color)
         if self._flavor == ARGOS:
@@ -3734,7 +3340,7 @@ from typing import List, Optional
 USAGE = """usage: claude-usage [--force | --statusline [--session] | --json | --best | --history |
                      --update | --check-update | --tray |
                      --lang vi|en | --show LABEL | --hide LABEL | --compact on|off |
-                     --colors on|off | --cards on|off]
+                     --colors on|off]
   (none)          print the menu for SwiftBar (macOS) or Argos (GNOME)
   --force         probe every account now, ignoring the cache
   --statusline    print the bar title as one line, from the cache only (e.g. Claude Code's
@@ -3754,13 +3360,7 @@ USAGE = """usage: claude-usage [--force | --statusline [--session] | --json | --
   --show LABEL    show this account in the bar title again
   --hide LABEL    leave this account out of the bar title (it stays in the menu)
   --compact on    show only an icon in the bar; off shows the numbers again
-  --colors on     color the numbers by level; off (default) keeps them in the text color
-  --cards off     macOS: plain lines instead of account cards and the bar meter; on (default)
-                  shows them again"""
-
-
-# The on / off settings and their key in the conf file.
-ON_OFF_KEYS = {COMPACT: COMPACT_KEY, COLORS: COLORS_KEY, CARDS: CARDS_KEY}
+  --colors on     color the numbers by level; off (default) keeps them in the text color"""
 
 
 def tray_backend(os_name: str, tr: Translator) -> TrayBackend:
@@ -3779,8 +3379,9 @@ def change_setting(host: Host, action: Action) -> None:
         set_conf_value(host.conf_path, "language", action.value)
     elif action.kind in (SHOW_ACCOUNT, HIDE_ACCOUNT):
         set_account_hidden(host.conf_path, host.home, action.value, action.kind == HIDE_ACCOUNT)
-    elif action.kind in ON_OFF_KEYS:
-        set_conf_value(host.conf_path, ON_OFF_KEYS[action.kind], action.value)
+    elif action.kind in (COMPACT, COLORS):
+        set_conf_value(host.conf_path, COMPACT_KEY if action.kind == COMPACT else COLORS_KEY,
+                       action.value)
 
 
 def setting_from_args(args: List[str]) -> Optional[Action]:
@@ -3792,7 +3393,7 @@ def setting_from_args(args: List[str]) -> Optional[Action]:
     if kind == LANGUAGE:
         value = normalize_language(value) or ""
         return Action(kind, value=value) if value in LANGUAGES else None
-    if kind in ON_OFF_KEYS:
+    if kind in (COMPACT, COLORS):
         return Action(kind, value=value.lower()) if value.lower() in ("on", "off") else None
     return Action(kind, value=value) if kind and value else None
 
@@ -3830,9 +3431,8 @@ def write_utf8(text: str) -> None:
 
 def print_menu(host: Host) -> None:
     flavor = ARGOS if "ARGOS_MENU_OPEN" in host.env else SWIFTBAR
-    services = build(host, notifier=xbar_notifier(host), cards=flavor == SWIFTBAR)
-    menu = services.app.menu()
-    write_utf8(XbarRenderer(host.self_path, flavor, services.painter).render(menu))
+    menu = build(host, notifier=xbar_notifier(host)).app.menu()
+    write_utf8(XbarRenderer(host.self_path, flavor).render(menu))
 
 
 def print_best(row: Optional[AccountRow]) -> int:

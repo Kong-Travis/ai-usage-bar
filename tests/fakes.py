@@ -160,10 +160,7 @@ class FakeHome:
 def base_env(home: str) -> dict:
     """A minimal environment for running the plugin, valid on every OS."""
     env = {"HOME": home, "USERPROFILE": home, "PATH": os.environ.get("PATH", ""),
-           "PYTHONIOENCODING": "utf-8",
-           # No card images: the menu keeps the text lines they stand in for, the same on
-           # every OS (tests that want the images remove it).
-           "CLAUDE_USAGE_OSASCRIPT": os.path.join(home, "no-osascript")}
+           "PYTHONIOENCODING": "utf-8"}
     for name in ("SYSTEMROOT", "SystemRoot", "TEMP", "TMP", "WINDIR"):  # Windows needs these
         if name in os.environ:
             env[name] = os.environ[name]

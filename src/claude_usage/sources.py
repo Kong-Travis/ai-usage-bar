@@ -41,7 +41,6 @@ class UserConfig:
         hide = c-m, c-nsc               accounts (by label) left out of the bar title
         compact = on                    show only an icon in the bar
         colors = on                     color the numbers by level too, not only the icons
-        cards = off                     macOS: plain lines instead of account cards and the bar meter
         warn = 70                       percent at which a limit turns yellow (green below)
         crit = 90                       percent at which it turns orange and notifies
         notify = off                    no notifications
@@ -52,7 +51,6 @@ class UserConfig:
     hidden: Tuple[str, ...] = ()
     compact: bool = False
     colors: bool = False
-    cards: bool = True
     warn: int = WARN_PCT
     crit: int = CRIT_PCT
     notify: bool = True
@@ -83,8 +81,6 @@ class UserConfig:
                 fields["compact"] = is_on(val)
             elif key == COLORS_KEY:
                 fields["colors"] = is_on(val)
-            elif key == CARDS_KEY:
-                fields["cards"] = not is_off(val)
             elif key == "notify":
                 fields["notify"] = not is_off(val)
             elif key in ("warn", "crit") and val.isdigit() and 0 < int(val) <= 100:
@@ -100,7 +96,7 @@ class UserConfig:
         return cfg
 
 
-HIDE_KEY, COMPACT_KEY, COLORS_KEY, CARDS_KEY = "hide", "compact", "colors", "cards"
+HIDE_KEY, COMPACT_KEY, COLORS_KEY = "hide", "compact", "colors"
 
 
 def is_off(value: str) -> bool:

@@ -4,14 +4,13 @@ from __future__ import annotations
 import os
 import sys
 from dataclasses import dataclass
-from typing import Dict, List, Mapping, Optional, Tuple
+from typing import Dict, List, Mapping, Tuple
 
 from .app import RunLog, UsageApp
 from .config import (EMAIL_EVERY, MAX_IN_TITLE, MODEL_WINDOWS, PLUGIN_PATH_IN_REPO, PROBE_EVERY,
                      PROBE_MODELS, REPO, REPO_URL, SHOW_SUPPORT, UPDATE_EVERY, VERSION,
                      Endpoints)
 from .antigravity import AgyReader, AgySource
-from .cards import OSASCRIPT, CardPainter
 from .codex import CodexReader, CodexSource
 from .domain import AGY, CLAUDE, CODEX, AccountSource, Clock, SystemClock, UsageReader
 from .history import UsageHistory
@@ -117,13 +116,11 @@ class Services:
     updater: SelfUpdater
     tr: Translator
     history: UsageHistory
-    painter: Optional[CardPainter] = None  # draws the account cards; None: text lines only
 
 
 def build(host: Host, clock: Clock = None, http: HttpClient = None,
-          notifier: Notifier = None, cards: bool = False) -> Services:
-    """notifier: how this frontend shows desktop notifications; none by default. cards: the
-    frontend can draw account cards, so the menu offers them (the `cards` setting)."""
+          notifier: Notifier = None) -> Services:
+    """notifier: how this frontend shows desktop notifications; none by default."""
     clock = clock or SystemClock()
     http = http or UrllibHttpClient()
     endpoints = Endpoints.from_env(host.env)
@@ -135,8 +132,7 @@ def build(host: Host, clock: Clock = None, http: HttpClient = None,
     history = UsageHistory(host.cache_dir, clock)
     presenter = Presenter(clock, tr, VERSION, REPO_URL, config.warn, config.crit, MAX_IN_TITLE,
                           SHOW_SUPPORT, hidden=config.hidden, compact=config.compact,
-                          colored=config.colors, pace=history.pace,
-                          cards=config.cards if cards else None)
+                          colored=config.colors, pace=history.pace)
     # Alerts use the same crit as the orange (critical) color, so a notification matches what the bar shows.
     alerts = LimitAlerts(notifier if notifier and config.notify else NullNotifier(), cache, tr,
                          config.crit, presenter.time_left, presenter.window_name, clock,
@@ -154,9 +150,4 @@ def build(host: Host, clock: Clock = None, http: HttpClient = None,
     )
     updater = SelfUpdater(http, releases, endpoints.github_raw, REPO, PLUGIN_PATH_IN_REPO, VERSION,
                           host.self_path)
-    # Cards are drawn by AppKit, so only on macOS. CLAUDE_USAGE_OSASCRIPT: another osascript
-    # (tests point it nowhere to pin the text lines the cards fall back to).
-    painter = (CardPainter(config.warn, config.crit,
-                           osascript=host.env.get("CLAUDE_USAGE_OSASCRIPT", OSASCRIPT))
-               if cards and config.cards and host.os_name == MACOS else None)
-    return Services(app, updater, tr, history, painter)
+    return Services(app, updater, tr, history)

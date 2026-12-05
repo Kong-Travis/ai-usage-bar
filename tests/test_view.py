@@ -7,8 +7,8 @@ from claude_usage.domain import (AGY, CLAUDE, CODEX, FIVE_HOUR, FIVE_HOUR_SECOND
                                  WEEKLY, AccountRow, Usage, Window)
 from fakes import claude_usage
 from claude_usage.i18n import Translator
-from claude_usage.view import (CARDS, CRIT_COLOR, GRAY, GREEN, LANGUAGE, OK_COLOR, OPEN, REFRESH, SEPARATOR,
-                               UPDATE, WARN_COLOR, WARNING_ICON, Presenter, short_name)
+from claude_usage.view import (CRIT_COLOR, GRAY, GREEN, LANGUAGE, OK_COLOR, OPEN, REFRESH, SEPARATOR, UPDATE,
+                               WARN_COLOR, WARNING_ICON, Presenter, short_name)
 
 NOW = 1_000_000
 REPO_URL = "https://example.test/repo"
@@ -374,45 +374,3 @@ class ShortName(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-class Cards(unittest.TestCase):
-    """With cards on, an account's card carries the facts of its head and limit lines, which
-    are marked in_card; warnings, errors and the bar toggle stay lines of their own."""
-
-    def presenter(self, cards):
-        return Presenter(FakeClock(), Translator("vi"), "1.2.2", REPO_URL, 70, 90, 3, cards=cards)
-
-    def test_card_holds_every_limit_and_the_badge_of_the_worst(self):
-        items = self.presenter(True).account_items(row("C", usage(95.0, 72.0), detail="a@b.c"))
-        card = items[0].card
-        self.assertEqual((card.short, card.label, card.detail), ("C", "claude", "a@b.c"))
-        self.assertEqual([(x.name, x.value, x.reset, x.color, x.hot) for x in card.limits],
-                         [("5 giờ", "95%", "Reset sau 1 giờ", CRIT_COLOR, True),
-                          ("Tuần", "72%", "Reset sau 1 ngày", WARN_COLOR, False)])
-        self.assertEqual((card.badge, card.badge_color), ("Nguy cấp", CRIT_COLOR))
-        lines = [(i.text[:6], i.in_card, i.icon) for i in items[1:] if not i.separator]
-        self.assertEqual(lines, [("C: cla", True, None), ("5 giờ:", True, None),
-                                 ("Theo đ", False, WARNING_ICON), ("Tuần: ", True, None),
-                                 ("Hiện t", False, None)])
-
-    def test_badge_from_warn_up_and_the_cases_without_numbers(self):
-        p = self.presenter(True)
-        self.assertEqual(p.account_items(row("C", quiet(70.0, 10.0)))[0].card.badge, "Cảnh báo")
-        self.assertEqual(p.account_items(row("C", quiet(69.0)))[0].card.badge, "")
-        no_five = Usage((Window(FIVE_HOUR, None), Window(WEEKLY, 5.0, NOW + 3600, WEEK_SECONDS)))
-        self.assertEqual(p.account_items(row("C", no_five))[0].card.limits[0].value, "Không giới hạn")
-        unread = p.account_items(row("C", None, error="Boom: x"))
-        self.assertEqual((unread[0].card.note, unread[0].card.limits), ("Không đọc được hạn mức", ()))
-        self.assertFalse([i for i in unread if i.text.startswith("Lỗi") and i.in_card])
-
-    def test_setting_offered_only_where_cards_can_be_drawn(self):
-        def toggle(cards):
-            menu = self.presenter(cards).present([row("C", usage())], None)
-            self.assertEqual(menu.cards, bool(cards))
-            self.assertEqual(any(i.card for i in menu.items), bool(cards))
-            return [(i.checked, i.action.value) for i in menu.items
-                    if i.action and i.action.kind == CARDS]
-        self.assertEqual(toggle(True), [(True, "off")])
-        self.assertEqual(toggle(False), [(False, "on")])
-        self.assertEqual(toggle(None), [])
