@@ -10,15 +10,15 @@ from .i18n import LANGUAGES, Translator, normalize_language
 from .infra import CliLocator
 from .notify import Notifier, macos_notifier, notify_send_notifier
 from .platform_setup import LINUX, MACOS, WINDOWS, Host, build
-from .sources import COLORS_KEY, COMPACT_KEY, set_account_hidden, set_conf_value
+from .sources import CARDS_KEY, COLORS_KEY, COMPACT_KEY, set_account_hidden, set_conf_value
 from .tray import TrayBackend, TrayController, TrayNotifier, relaunch
-from .view import COLORS, COMPACT, HIDE_ACCOUNT, LANGUAGE, SHOW_ACCOUNT, Action
+from .view import CARDS, COLORS, COMPACT, HIDE_ACCOUNT, LANGUAGE, SHOW_ACCOUNT, Action
 from .xbar import ARGOS, SETTING_FLAGS, SWIFTBAR, XbarRenderer
 
 USAGE = """usage: claude-usage [--force | --statusline [--session] | --json | --best | --history |
                      --update | --check-update | --tray |
                      --lang vi|en | --show LABEL | --hide LABEL | --compact on|off |
-                     --colors on|off]
+                     --colors on|off | --cards on|off]
   (none)          print the menu for SwiftBar (macOS) or Argos (GNOME)
   --force         probe every account now, ignoring the cache
   --statusline    print the bar title as one line, from the cache only (e.g. Claude Code's
@@ -38,7 +38,13 @@ USAGE = """usage: claude-usage [--force | --statusline [--session] | --json | --
   --show LABEL    show this account in the bar title again
   --hide LABEL    leave this account out of the bar title (it stays in the menu)
   --compact on    show only an icon in the bar; off shows the numbers again
-  --colors on     color the numbers by level; off (default) keeps them in the text color"""
+  --colors on     color the numbers by level; off (default) keeps them in the text color
+  --cards off     macOS: plain lines instead of account cards and the bar meter; on (default)
+                  shows them again"""
+
+
+# The on / off settings and their key in the conf file.
+ON_OFF_KEYS = {COMPACT: COMPACT_KEY, COLORS: COLORS_KEY, CARDS: CARDS_KEY}
 
 
 def tray_backend(os_name: str, tr: Translator) -> TrayBackend:
@@ -57,9 +63,8 @@ def change_setting(host: Host, action: Action) -> None:
         set_conf_value(host.conf_path, "language", action.value)
     elif action.kind in (SHOW_ACCOUNT, HIDE_ACCOUNT):
         set_account_hidden(host.conf_path, host.home, action.value, action.kind == HIDE_ACCOUNT)
-    elif action.kind in (COMPACT, COLORS):
-        set_conf_value(host.conf_path, COMPACT_KEY if action.kind == COMPACT else COLORS_KEY,
-                       action.value)
+    elif action.kind in ON_OFF_KEYS:
+        set_conf_value(host.conf_path, ON_OFF_KEYS[action.kind], action.value)
 
 
 def setting_from_args(args: List[str]) -> Optional[Action]:
@@ -71,7 +76,7 @@ def setting_from_args(args: List[str]) -> Optional[Action]:
     if kind == LANGUAGE:
         value = normalize_language(value) or ""
         return Action(kind, value=value) if value in LANGUAGES else None
-    if kind in (COMPACT, COLORS):
+    if kind in ON_OFF_KEYS:
         return Action(kind, value=value.lower()) if value.lower() in ("on", "off") else None
     return Action(kind, value=value) if kind and value else None
 
@@ -109,8 +114,9 @@ def write_utf8(text: str) -> None:
 
 def print_menu(host: Host) -> None:
     flavor = ARGOS if "ARGOS_MENU_OPEN" in host.env else SWIFTBAR
-    menu = build(host, notifier=xbar_notifier(host)).app.menu()
-    write_utf8(XbarRenderer(host.self_path, flavor).render(menu))
+    services = build(host, notifier=xbar_notifier(host), cards=flavor == SWIFTBAR)
+    menu = services.app.menu()
+    write_utf8(XbarRenderer(host.self_path, flavor, services.painter).render(menu))
 
 
 def print_best(row: Optional[AccountRow]) -> int:

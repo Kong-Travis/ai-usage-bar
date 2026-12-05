@@ -114,6 +114,11 @@ distribution.
   "Thu gọn" / "Collapse to an icon" to show only an icon (tinted green, yellow or orange),
   and "Mở rộng" / "Expand" at the top of the menu to bring the numbers back. On Windows the tray
   is always an icon, so there is no collapse item there.
+- On macOS each account is a card: a large % per limit, a progress bar, the time to its reset
+  (a flame when the current pace runs it out before then) and a "Cảnh báo" / "Warning" or
+  "Nguy cấp" / "Critical" badge from the warn and crit levels. The bar gets a small meter of the
+  most-used limit next to the numbers. Untick "Hiện dạng thẻ" / "Show as cards" (or set
+  `cards = off`) for the plain lines; every other item of the menu is the same either way.
 - To get colored numbers back, tick "Tô màu số liệu theo mức" / "Color the numbers by level" in
   the menu (SwiftBar and Argos) or set `colors = on` in the config file. Icons always keep their
   level color.
@@ -130,6 +135,7 @@ distribution.
   hide = c-m, c-nsc             # accounts (by name) left out of the bar
   compact = on                  # only an icon in the bar
   colors = on                   # color the numbers by level too (default: icons only)
+  cards = off                   # macOS: plain lines instead of account cards and the bar meter
   notify = off                  # no notifications (run-out pace, the crit % and 100%)
   warn = 70                     # warning from this % (default 70)
   crit = 90                     # critical and a notification from this % (default 90)
@@ -167,6 +173,7 @@ The code lives in `src/claude_usage/` (Python 3.9, standard library only):
 | `updater.py` | release check and self-update |
 | `view.py`, `i18n.py` | the menu model and its Vietnamese / English text |
 | `xbar.py`, `tray.py`, `tray_win32.py`, `tray_gtk.py` | frontends: SwiftBar/Argos text, tray icons |
+| `cards.py` | account cards and the bar meter as images for SwiftBar, drawn by AppKit through `osascript` |
 | `app.py`, `platform_setup.py`, `cli.py` | use cases, per-OS wiring, entry point |
 
 `./build.sh` flattens it into the single file `plugin/claude-usage.1m.py` (what every OS runs and

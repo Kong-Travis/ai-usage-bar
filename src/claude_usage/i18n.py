@@ -22,6 +22,12 @@ CATALOG: Dict[str, Dict[str, str]] = {
     "model_line": {VI: "{name}: {pct}%", EN: "{name}: {pct}%"},
     "no_limit_line": {VI: "{name}: không giới hạn", EN: "{name}: no limit"},
     "reset_suffix": {VI: "  (reset {left})", EN: "  (resets {left})"},
+    # On an account card, under a limit's name. {left}: "sau 2 giờ" / "in 2h".
+    "card_reset": {VI: "Reset {left}", EN: "Resets {left}"},
+    "card_no_limit": {VI: "Không giới hạn", EN: "No limit"},
+    # The badge of a card whose most-used limit has reached warn / crit.
+    "level_warn": {VI: "Cảnh báo", EN: "Warning"},
+    "level_crit": {VI: "Nguy cấp", EN: "Critical"},
     # Under a window line, only when the limit needs attention. {left}: "1 giờ 20 phút" /
     # "1h 20m" for pace_runs_out, "sau 2 giờ" / "in 2h" for pace_exhausted.
     "pace_runs_out": {VI: "Theo đà này sẽ hết sau ~{left}, trước khi reset",
@@ -67,6 +73,7 @@ CATALOG: Dict[str, Dict[str, str]] = {
     "collapse": {VI: "Thu gọn (chỉ hiện biểu tượng)", EN: "Collapse to an icon"},
     "expand": {VI: "Mở rộng (hiện số liệu)", EN: "Expand (show the numbers)"},
     "color_by_level": {VI: "Tô màu số liệu theo mức", EN: "Color the numbers by level"},
+    "show_cards": {VI: "Hiện dạng thẻ", EN: "Show as cards"},
     # Shown in the language it switches to (see Presenter.language_item).
     "switch_language": {VI: "Chuyển sang tiếng Việt", EN: "Switch to English"},
     "quit": {VI: "Thoát", EN: "Quit"},

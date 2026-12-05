@@ -5,8 +5,11 @@ intended).
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
+import struct
+import sys
 import time
 import unittest
 
@@ -330,3 +333,48 @@ class NoFiveHourLimit(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(sys.platform == "darwin" and os.path.exists("/usr/bin/osascript"),
+                     "cards are drawn by AppKit, macOS only")
+class Cards(unittest.TestCase):
+    """The plugin as SwiftBar runs it on macOS: each account a card image, the bar a meter,
+    and back to the plain lines through the menu's own setting."""
+
+    def png(self, data: str) -> tuple:
+        """(width, height, dpi) of a base64 PNG, from its IHDR and pHYs chunks."""
+        raw = base64.b64decode(data)
+        self.assertEqual(raw[:8], b"\x89PNG\r\n\x1a\n")
+        w, h = struct.unpack(">II", raw[16:24])
+        i = raw.index(b"pHYs")
+        return w, h, round(struct.unpack(">I", raw[i + 4:i + 8])[0] * 0.0254)
+
+    def test_cards_and_meter_then_plain_lines_through_the_setting(self):
+        real = {"CLAUDE_USAGE_OSASCRIPT": "/usr/bin/osascript"}
+        with FakeHome() as home:
+            plans, tag = scenario_two_accounts(home)
+            with FakeServer(plans, latest_tag=tag) as server:
+                cards = run_plugin(home, server, extra_env=real)
+                self.assertEqual(run_plugin(home, server, "--cards", "off"), "")
+                plain = run_plugin(home, server, extra_env=real)
+
+        title, *lines = cards.splitlines()
+        self.assertTrue(title.startswith("T 0/65/1  W 93/72/50 | image="), title[:60])
+        images = [x[len("| image="):].split(" ")[0].split(",") for x in lines
+                  if x.startswith("| image=")]
+        self.assertEqual(len(images), 2)  # one card per account
+        for pair in images + [title.split("image=")[1].split(",")]:
+            for data in pair:
+                w, h, dpi = self.png(data)
+                self.assertEqual(dpi, 144)  # 2x pixels: sharp on Retina at its point size
+        self.assertEqual(self.png(images[0][0])[0], 680)  # a 340-point card
+        # The card stands in for the head and limit lines; the rest of the menu stays.
+        for gone in ("T: claude-token", "5 giờ: 0%", "Tuần: 72%"):
+            self.assertNotIn(gone, cards)
+        self.assertEqual(cards.count("Hiện trên thanh menu"), 2)
+        self.assertIn("Theo đà này sẽ hết sau", cards)
+        self.assertIn('Hiện dạng thẻ | checked=true bash="<SELF>" param1=--cards param2=off', cards)
+
+        self.assertNotIn(" image=", plain)
+        self.assertIn("5 giờ: 0%  (reset sau 2 giờ 15 phút)", plain)
+        self.assertIn('Hiện dạng thẻ | bash="<SELF>" param1=--cards param2=on', plain)

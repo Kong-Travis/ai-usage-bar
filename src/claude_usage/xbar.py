@@ -1,17 +1,17 @@
 """Text output for SwiftBar (macOS) and Argos (GNOME), both BitBar-compatible."""
 from __future__ import annotations
 
-from typing import List
+from typing import Iterator, List, Optional, Protocol, Sequence, Tuple
 
 from .domain import AGY, CLAUDE, CODEX
 from .view import (CHECK_UPDATE, COLORS, COMPACT, CRIT_COLOR, HIDE_ACCOUNT, LANGUAGE, OK_COLOR, OPEN, QUIT, REFRESH,
-                   SHOW_ACCOUNT, UPDATE, WARN_COLOR, WARNING_ICON, Menu, MenuItem)
+                   SHOW_ACCOUNT, UPDATE, WARN_COLOR, WARNING_ICON, CARDS, Card, Menu, MenuItem)
 
 SWIFTBAR, ARGOS = "swiftbar", "argos"
 CLI_FLAGS = {REFRESH: "--force", UPDATE: "--update", CHECK_UPDATE: "--check-update"}
 # Settings take one value: the language, the account label, or on / off.
 SETTING_FLAGS = {LANGUAGE: "--lang", SHOW_ACCOUNT: "--show", HIDE_ACCOUNT: "--hide",
-                 COMPACT: "--compact", COLORS: "--colors"}
+                 COMPACT: "--compact", COLORS: "--colors", CARDS: "--cards"}
 # The icon of the compact bar. CoreGlyphs' name_availability.plist lists "speedometer" in the
 # 2019 set (macOS 10.15) and name_aliases.strings maps it to gauge.with.dots.needle.67percent,
 # so it resolves on Big Sur, the oldest macOS with sfimage, and on every later one.
@@ -49,28 +49,69 @@ def xbar_quote(value: str) -> str:
     return "'%s'" % value if '"' in value else '"%s"' % value
 
 
+ImagePair = Tuple[str, str]  # base64 PNGs: light appearance, dark appearance
+CARD_ROW_COLOR = "gray"  # any color: it only keeps the card's menu item enabled
+
+
+class CardImages(Protocol):
+    """What the renderer needs from a painter's result (cards.Painted)."""
+    cards: Tuple[ImagePair, ...]
+    meter: Optional[ImagePair]
+
+
+class Painter(Protocol):
+    """Draws account cards and the bar meter as images (cards.CardPainter); None on failure."""
+
+    def paint(self, cards: Sequence[Card], meter: Optional[float],
+              colored: bool) -> Optional[CardImages]: ...
+
+
 class XbarRenderer:
     """Renders a Menu as BitBar plugin output.
 
     self_path is the plugin file, which the menu runs again for its refresh and update items.
+    painter: draws the account cards (SwiftBar on macOS); without one, or when it fails, the
+    menu keeps the text lines the cards stand in for.
     """
 
-    def __init__(self, self_path: str, flavor: str = SWIFTBAR):
+    def __init__(self, self_path: str, flavor: str = SWIFTBAR, painter: Optional[Painter] = None):
         self._self_path = self_path
         self._flavor = flavor
+        self._painter = painter if flavor == SWIFTBAR else None
 
     def render(self, menu: Menu) -> str:
-        lines = [self.title(menu), "---"]
+        painted = self.paint(menu)
+        images: Optional[Iterator[ImagePair]] = iter(painted.cards) if painted else None
+        lines = [self.title(menu, painted.meter if painted else None), "---"]
         for item in menu.items:
             if item.action and item.action.kind == QUIT:
                 continue  # the host app has its own quit
+            if item.card is not None:
+                if images is not None:
+                    # SwiftBar disables an item without an action or a color, and AppKit
+                    # fades a disabled item's image; a color keeps the card at full strength.
+                    lines.append("| image=%s,%s color=%s" % (next(images) + (CARD_ROW_COLOR,)))
+                continue
+            if item.in_card and images is not None:
+                continue  # drawn on the card
             lines.append("---" if item.separator else self.item(item, menu.colored))
         return "\n".join(lines) + "\n"
 
-    def title(self, menu: Menu) -> str:
+    def paint(self, menu: Menu) -> Optional[CardImages]:
+        """The card images of the menu and its bar meter, None to keep the text lines."""
+        cards = [i.card for i in menu.items if i.card is not None]
+        if not self._painter or not menu.cards or not cards:
+            return None
+        # SwiftBar draws one header image: the update icon wins over the meter, as does compact.
+        meter = None if menu.compact or menu.update_available else menu.worst
+        return self._painter.paint(cards, meter, menu.colored)
+
+    def title(self, menu: Menu, meter: Optional[ImagePair] = None) -> str:
         if menu.compact:
             return self.compact_title(menu)
         line = menu.title + " |"
+        if meter:  # the meter of the worst limit, left of the numbers
+            line += " image=%s,%s" % meter
         if menu.colored and menu.title_color:
             line += " color=" + self.color(menu.title_color)
         if self._flavor == ARGOS:

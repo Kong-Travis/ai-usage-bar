@@ -17,7 +17,10 @@ CHECK_UPDATE = "check_update"  # ask GitHub for the latest release now, then red
 SHOW_ACCOUNT, HIDE_ACCOUNT, COMPACT = "show_account", "hide_account", "compact"
 # Color the bar numbers and limit lines by level (value: "on" or "off"; off by default).
 COLORS = "colors"
-SETTINGS = (LANGUAGE, SHOW_ACCOUNT, HIDE_ACCOUNT, COMPACT, COLORS)
+# Draw each account as a card and the bar as a meter, where the frontend can (value: "on" or
+# "off"; on by default).
+CARDS = "cards"
+SETTINGS = (LANGUAGE, SHOW_ACCOUNT, HIDE_ACCOUNT, COMPACT, COLORS, CARDS)
 GRAY, GREEN = "gray", "#2e7d32"
 # Limit levels: below warn, from warn, from crit. Tuned for a dark background (the GNOME top
 # bar, a dark menu); frontends that know the appearance map each one to their own shade.
@@ -32,6 +35,34 @@ class Action:
 
 
 @dataclass(frozen=True)
+class CardLimit:
+    """One limit on an account card. pct None: the plan has no such limit. value: "73%", or
+    "Không giới hạn" without pct. reset: "Reset sau 2 giờ" / "Resets in 2h", "" when unknown.
+    color: its level color, None without pct. hot: at the current rate it runs out before the
+    reset."""
+    name: str
+    pct: Optional[float]
+    value: str
+    reset: str = ""
+    color: Optional[str] = None
+    hot: bool = False
+
+
+@dataclass(frozen=True)
+class Card:
+    """An account drawn as one card: the same facts as its head and limit lines.
+    badge: the level word of its most-used limit ("Cảnh báo", "Nguy cấp"), "" below warn;
+    badge_color: that level's color. note: shown instead of limits ("Không đọc được hạn mức")."""
+    short: str
+    label: str
+    detail: str
+    limits: Tuple[CardLimit, ...]
+    badge: str = ""
+    badge_color: Optional[str] = None
+    note: str = ""
+
+
+@dataclass(frozen=True)
 class MenuItem:
     text: str = ""
     color: Optional[str] = None
@@ -42,6 +73,10 @@ class MenuItem:
     # A semantic icon: a provider key (CLAUDE, CODEX, AGY) or WARNING_ICON. The xbar renderer
     # maps it to a SwiftBar / Argos icon; the tray frontends ignore it.
     icon: Optional[str] = None
+    # The account card that stands in for the items marked in_card, when the frontend can draw
+    # it; a frontend that cannot skips this item and shows those items instead.
+    card: Optional[Card] = None
+    in_card: bool = False
 
 
 SEPARATOR = MenuItem(separator=True)
@@ -59,6 +94,8 @@ class Menu:
     # Color text with the level colors too. Off, they tint icons only and text keeps the
     # system color (colored numbers were too glaring for some users).
     colored: bool = False
+    # Draw the account cards and a meter of the worst limit in the bar, where the frontend can.
+    cards: bool = False
 
 
 WARNING_ICON = "warning"
@@ -113,9 +150,11 @@ class Presenter:
     def __init__(self, clock: Clock, tr: Translator, version: str, repo_url: str, warn: float,
                  crit: float, max_in_title: int, show_support: bool = False,
                  hidden: Iterable[str] = (), compact: bool = False, colored: bool = False,
-                 pace: Optional[Callable[[str, Window], Optional[Pace]]] = None):
+                 pace: Optional[Callable[[str, Window], Optional[Pace]]] = None,
+                 cards: Optional[bool] = None):
         """hidden: labels of the accounts left out of the bar title. compact: icon-only bar.
-        colored: level colors on the text, not only on icons. pace: (cache key, Window) ->
+        colored: level colors on the text, not only on icons. cards: account cards on or off,
+        None for a frontend that cannot draw them (no setting offered). pace: (cache key, Window) ->
         its Pace (UsageHistory.pace); without it, the average since the window started.
         max_in_title: up to this many visible accounts show every number in the bar; up to
         twice as many show each account's highest number; more show the single highest."""
@@ -123,6 +162,7 @@ class Presenter:
         self._hidden = frozenset(hidden)
         self._compact = compact
         self._colored = colored
+        self._cards = cards
         self._show_support = show_support
         self._tr = tr
         self._version = version
@@ -251,6 +291,9 @@ class Presenter:
             items.append(MenuItem(tr("support"), action=Action(OPEN, self._repo_url + "#support")))
         if not self._compact:
             items.append(MenuItem(tr("collapse"), action=Action(COMPACT, value="on")))
+        if self._cards is not None:
+            items.append(MenuItem(tr("show_cards"), checked=self._cards,
+                                  action=Action(CARDS, value="off" if self._cards else "on")))
         items.append(MenuItem(tr("color_by_level"), checked=self._colored,
                               action=Action(COLORS, value="off" if self._colored else "on")))
         items.append(self.language_item())
@@ -259,7 +302,7 @@ class Presenter:
                                   action=Action(CHECK_UPDATE)))
         items.append(MenuItem(tr("refresh_now"), action=Action(REFRESH)))
         return Menu(title, self.color(worst), bool(new_tag), worst, tuple(items), compact,
-                    self._colored)
+                    self._colored, bool(self._cards))
 
     def most_room(self, rows: Sequence[AccountRow]) -> Optional[AccountRow]:
         """The Claude account with the most room left (pace.most_room)."""
@@ -277,10 +320,9 @@ class Presenter:
             return w.name or "?"
         return "%s (%s)" % (w.name, w.kind) if w.name else w.kind
 
-    def pace_item(self, r: AccountRow, w: Window) -> Optional[MenuItem]:
+    def pace_item(self, w: Window, pace: Optional[Pace]) -> Optional[MenuItem]:
         """A warning under a window line, only when it calls for action: the limit is used up,
         or the current rate uses it up before the reset."""
-        pace = self._pace(r.key, w)
         if pace is None:
             return None
         if pace.exhausted:
@@ -295,29 +337,42 @@ class Presenter:
         return MenuItem(text, color=color, size=11, icon=WARNING_ICON)
 
     def account_items(self, r: AccountRow) -> List[MenuItem]:
+        """The account's lines. With cards on, a card item comes first and the head and limit
+        lines it repeats are marked in_card; warnings, errors and the bar toggle stay lines."""
         u = r.usage
+        plan = "(%s)" % u.plan if u is not None and u.plan else ""
         head = "%s: %s" % (r.short, r.label)
         if r.detail:
             head += " - " + r.detail
-        if u is not None and u.plan:
-            head += " (%s)" % u.plan
+        if plan:
+            head += " " + plan
         tr = self._tr
-        items = [MenuItem(head, size=13)]
+        carded = bool(self._cards)
+        items = [MenuItem(head, size=13, in_card=carded)]
+        limits: List[CardLimit] = []
+        note = ""
         if u is None:
-            items.append(MenuItem(tr("usage_unreadable"), color=GRAY))
+            note = tr("usage_unreadable")
+            items.append(MenuItem(note, color=GRAY, in_card=carded))
         else:
             for w in u.windows:
                 name = self.window_name(w)
                 if w.pct is None:  # the plan has no such limit
-                    items.append(MenuItem(tr("no_limit_line", name=name)))
+                    items.append(MenuItem(tr("no_limit_line", name=name), in_card=carded))
+                    limits.append(CardLimit(name, None, tr("card_no_limit")))
                     continue
                 text = tr("model_line", name=name, pct="%d" % round(w.pct))
                 if w.reset:  # 0: unknown
                     text += tr("reset_suffix", left=self.time_left(w.reset))
-                items.append(MenuItem(text, color=self.color(w.pct)))
-                warning = self.pace_item(r, w)
+                items.append(MenuItem(text, color=self.color(w.pct), in_card=carded))
+                pace = self._pace(r.key, w)
+                warning = self.pace_item(w, pace)
                 if warning:
                     items.append(warning)
+                hot = bool(pace and not pace.exhausted and pace.run_out_at is not None)
+                reset = tr("card_reset", left=self.time_left(w.reset)) if w.reset else ""
+                limits.append(CardLimit(name, w.pct, "%d%%" % round(w.pct), reset,
+                                        self.color(w.pct), hot))
             if r.error:
                 items.append(MenuItem(tr("stale_data"), color=GRAY, size=11))
         if r.error:
@@ -326,4 +381,15 @@ class Presenter:
         items.append(MenuItem(tr("show_in_bar"), checked=shown,
                               action=Action(HIDE_ACCOUNT if shown else SHOW_ACCOUNT, value=r.label)))
         items.append(SEPARATOR)
-        return items
+        if not carded:
+            return items
+        return [MenuItem(head, card=self.card(r, " ".join(x for x in (r.detail, plan) if x),
+                                              limits, note))] + items
+
+    def card(self, r: AccountRow, detail: str, limits: List[CardLimit], note: str) -> Card:
+        """The card of an account, badged with the level of its most-used limit from warn up."""
+        known = [x.pct for x in limits if x.pct is not None]
+        worst = max(known) if known else None
+        level = self.color(worst) if worst is not None and worst >= self._warn else None
+        badge = self._tr("level_crit" if level == CRIT_COLOR else "level_warn") if level else ""
+        return Card(r.short, r.label, detail, tuple(limits), badge, level, note)
