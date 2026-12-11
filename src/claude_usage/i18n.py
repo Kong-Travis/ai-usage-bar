@@ -70,6 +70,18 @@ CATALOG: Dict[str, Dict[str, str]] = {
     # Shown in the language it switches to (see Presenter.language_item).
     "switch_language": {VI: "Chuyển sang tiếng Việt", EN: "Switch to English"},
     "quit": {VI: "Thoát", EN: "Quit"},
+    # --report: the weekly usage table.
+    "report_title": {VI: "Báo cáo dùng hạn mức: 7 ngày qua so với 7 ngày trước đó (từ lịch sử trên máy)",
+                     EN: "Usage report: the last 7 days against the 7 days before (from the local history)"},
+    "report_empty": {VI: "Chưa có lịch sử. Để thanh menu chạy một thời gian rồi thử lại.",
+                     EN: "No history yet. Let the menu run for a while, then try again."},
+    "report_account": {VI: "Tài khoản", EN: "Account"},
+    "report_limit": {VI: "Hạn mức", EN: "Limit"},
+    "report_this_week": {VI: "7 ngày qua", EN: "Last 7 days"},
+    "report_week_before": {VI: "7 ngày trước đó", EN: "Week before"},
+    "report_peak": {VI: "Đỉnh", EN: "Peak"},
+    "report_avg": {VI: "TB", EN: "Avg"},
+    "report_hours": {VI: "Giờ 100%", EN: "Hours at 100%"},
     "loading": {VI: "Đang đọc hạn mức...", EN: "Reading limits..."},
     "login_expired": {VI: "đăng nhập đã hết hạn, mở `claude` một lần để làm mới",
                       EN: "login expired, open `claude` once to renew it"},

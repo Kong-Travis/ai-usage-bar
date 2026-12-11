@@ -116,6 +116,7 @@ class Services:
     updater: SelfUpdater
     tr: Translator
     history: UsageHistory
+    presenter: Presenter
 
 
 def build(host: Host, clock: Clock = None, http: HttpClient = None,
@@ -150,4 +151,4 @@ def build(host: Host, clock: Clock = None, http: HttpClient = None,
     )
     updater = SelfUpdater(http, releases, endpoints.github_raw, REPO, PLUGIN_PATH_IN_REPO, VERSION,
                           host.self_path)
-    return Services(app, updater, tr, history)
+    return Services(app, updater, tr, history, presenter)

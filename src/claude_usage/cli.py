@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from typing import List, Optional
 
 from .domain import AccountRow, ClaudeSession
@@ -10,12 +11,13 @@ from .i18n import LANGUAGES, Translator, normalize_language
 from .infra import CliLocator
 from .notify import Notifier, macos_notifier, notify_send_notifier
 from .platform_setup import LINUX, MACOS, WINDOWS, Host, build
+from .report import format_report, weekly_report
 from .sources import COLORS_KEY, COMPACT_KEY, set_account_hidden, set_conf_value
 from .tray import TrayBackend, TrayController, TrayNotifier, relaunch
 from .view import COLORS, COMPACT, HIDE_ACCOUNT, LANGUAGE, SHOW_ACCOUNT, Action
 from .xbar import ARGOS, SETTING_FLAGS, SWIFTBAR, XbarRenderer
 
-USAGE = """usage: claude-usage [--force | --statusline [--session] | --json | --best | --history |
+USAGE = """usage: claude-usage [--force | --statusline [--session] | --json | --best | --history | --report |
                      --update | --check-update | --tray |
                      --lang vi|en | --show LABEL | --hide LABEL | --compact on|off |
                      --colors on|off]
@@ -30,7 +32,9 @@ USAGE = """usage: claude-usage [--force | --statusline [--session] | --json | --
   --json          print every account's cached limits as JSON; never probes either
   --best          print the config folder of the Claude account with the most room left
                   (the menu's suggestion), from the cache; exit 1 when it has none (a token)
-  --history       print the recorded history of every probe as CSV (kept about 8 days)
+  --history       print the recorded history of every probe as CSV (kept about 15 days)
+  --report        print a weekly table per account and limit: peak, average and hours at 100%
+                  for the last 7 days and the 7 days before, from the recorded history
   --update        install the latest release over this file
   --check-update  ask GitHub for the latest release now (the menu then offers it)
   --tray          run as a tray icon (Windows, Linux desktops without Argos)
@@ -149,6 +153,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     elif args == ["--history"]:
         services = build(host)
         write_utf8(services.history.csv(services.app.labels()))
+    elif args == ["--report"]:
+        services = build(host)
+        rows = weekly_report(services.history.records(), time.time())
+        write_utf8(format_report(rows, services.app.labels(), services.tr,
+                                 services.presenter.window_name))
     elif args == ["--tray"]:
         run_tray(host)
     elif setting_from_args(args):

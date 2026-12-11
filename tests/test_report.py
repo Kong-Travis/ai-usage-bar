@@ -1,0 +1,52 @@
+"""Weekly usage report: peak, time-weighted average and hours at 100 percent, per period."""
+import srcpath  # noqa: F401  (must come first)
+
+import unittest
+
+from claude_usage.i18n import EN, Translator
+from claude_usage.report import format_report, period_stats, weekly_report
+
+DAY = 86400
+NOW = 1_700_000_000
+
+
+def rec(age_seconds, pct, key="k1", kind="5h", name="", reset=NOW + 3 * DAY):
+    return {"t": NOW - age_seconds, "key": key, "kind": kind, "name": name, "pct": pct,
+            "reset": reset}
+
+
+class ReportTest(unittest.TestCase):
+    def test_peak_average_and_hours_at_100_for_both_weeks(self):
+        records = [
+            # This week, one 5-hour limit: readings 5 minutes apart, then a long gap (the
+            # reading at 60% covers only the 15 minute cap) and a last one, also capped.
+            rec(3600, 40.0), rec(3300, 100.0), rec(3000, 100.0), rec(2700, 60.0), rec(1000, 25.0),
+            rec(8 * DAY, 30.0),            # the week before
+            rec(20 * DAY, 99.0)]           # older than both: ignored
+        (row,) = weekly_report(records, NOW)
+        # Seconds covered: 300 + 300 + 300 + 900 + 900 = 2700; weighted by pct:
+        # (40 + 100 + 100) * 300 + 60 * 900 + 25 * 900 = 148500 -> 55.0
+        self.assertEqual((row.this_week.peak, row.this_week.average), (100.0, 55.0))
+        self.assertAlmostEqual(row.this_week.hours_at_limit, 600 / 3600)
+        self.assertEqual((row.week_before.peak, row.week_before.average,
+                          row.week_before.hours_at_limit), (30.0, 30.0, 0.0))
+
+    def test_time_at_a_limit_stops_at_its_reset(self):
+        # At 100% with the reset 2 minutes away; the next reading comes 5 minutes later.
+        readings = [(NOW - 600, 100.0, NOW - 480), (NOW - 300, 10.0, NOW + 3600)]
+        stats = period_stats(readings, NOW - DAY, NOW + 1)
+        self.assertAlmostEqual(stats.hours_at_limit, 120 / 3600)
+
+    def test_table_lists_each_account_and_marks_a_missing_week(self):
+        records = [rec(3600, 50.0, key="a"), rec(3600, 70.0, key="b", kind="7d", name="Fable"),
+                   rec(8 * DAY, 10.0, key="b", kind="7d", name="Fable")]
+        text = format_report(weekly_report(records, NOW), {"a": "claude"}, Translator(EN),
+                             lambda w: w.name or w.kind)
+        by_account = {line.split()[0]: line for line in text.splitlines()[4:]}
+        self.assertEqual(by_account["claude"].split()[-3:], ["-", "-", "-"])  # no week before
+        self.assertIn("Fable", by_account["b"])  # no label: the cache key
+        self.assertIn("10%", by_account["b"])  # its week before
+
+
+if __name__ == "__main__":
+    unittest.main()

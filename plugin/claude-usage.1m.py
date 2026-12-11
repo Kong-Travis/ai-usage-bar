@@ -702,6 +702,18 @@ CATALOG: Dict[str, Dict[str, str]] = {
     # Shown in the language it switches to (see Presenter.language_item).
     "switch_language": {VI: "Chuyển sang tiếng Việt", EN: "Switch to English"},
     "quit": {VI: "Thoát", EN: "Quit"},
+    # --report: the weekly usage table.
+    "report_title": {VI: "Báo cáo dùng hạn mức: 7 ngày qua so với 7 ngày trước đó (từ lịch sử trên máy)",
+                     EN: "Usage report: the last 7 days against the 7 days before (from the local history)"},
+    "report_empty": {VI: "Chưa có lịch sử. Để thanh menu chạy một thời gian rồi thử lại.",
+                     EN: "No history yet. Let the menu run for a while, then try again."},
+    "report_account": {VI: "Tài khoản", EN: "Account"},
+    "report_limit": {VI: "Hạn mức", EN: "Limit"},
+    "report_this_week": {VI: "7 ngày qua", EN: "Last 7 days"},
+    "report_week_before": {VI: "7 ngày trước đó", EN: "Week before"},
+    "report_peak": {VI: "Đỉnh", EN: "Peak"},
+    "report_avg": {VI: "TB", EN: "Avg"},
+    "report_hours": {VI: "Giờ 100%", EN: "Hours at 100%"},
     "loading": {VI: "Đang đọc hạn mức...", EN: "Reading limits..."},
     "login_expired": {VI: "đăng nhập đã hết hạn, mở `claude` một lần để làm mới",
                       EN: "login expired, open `claude` once to renew it"},
@@ -2681,7 +2693,7 @@ class CodexReader:
 
 """Local usage history: every probe's numbers, one JSON line per limit, in
 ~/.cache/claude-usage/history.jsonl. It gives pace the recent rate (pace.recent_rate) and
---history its CSV. Best effort throughout: history that cannot be read or written never
+--history its CSV and --report its numbers. Best effort throughout: history that cannot be read or written never
 breaks the menu.
 
 Several processes write at once (SwiftBar's run every minute, the tray, --force), so each
@@ -2704,8 +2716,9 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 
 HISTORY_FILE = "history.jsonl"
-HISTORY_KEEP_SECONDS = 8 * 86400
-HISTORY_TRIM_AFTER_SECONDS = 9 * 86400
+# Two full weeks, so --report can set the last 7 days against the 7 before.
+HISTORY_KEEP_SECONDS = 15 * 86400
+HISTORY_TRIM_AFTER_SECONDS = 16 * 86400
 HISTORY_MAX_BYTES = 16 * 1024 * 1024
 # Pace reads only the end of the file: far more than 90 minutes of samples for a dozen accounts.
 HISTORY_TAIL_BYTES = 512 * 1024
@@ -2952,6 +2965,7 @@ class Services:
     updater: SelfUpdater
     tr: Translator
     history: UsageHistory
+    presenter: Presenter
 
 
 def build(host: Host, clock: Clock = None, http: HttpClient = None,
@@ -2986,7 +3000,120 @@ def build(host: Host, clock: Clock = None, http: HttpClient = None,
     )
     updater = SelfUpdater(http, releases, endpoints.github_raw, REPO, PLUGIN_PATH_IN_REPO, VERSION,
                           host.self_path)
-    return Services(app, updater, tr, history)
+    return Services(app, updater, tr, history, presenter)
+
+
+# ---------- claude_usage/report.py ----------
+
+"""Weekly usage report (--report): per account and limit, the peak, the average and the
+hours spent at or above 100 percent over the last 7 days and the 7 days before, from the
+recorded history. Pure functions; the history is read by the caller."""
+
+
+from dataclasses import dataclass
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+
+
+REPORT_DAYS = 7
+# A reading speaks for the time up to the next one, but for at most this long: probes stop
+# while the machine sleeps or no menu is open, and that gap is unknown, not "still at 100".
+REPORT_MAX_GAP_SECONDS = 15 * 60
+AT_LIMIT_PCT = 100.0
+
+
+@dataclass(frozen=True)
+class PeriodStats:
+    peak: float
+    average: float        # weighted by the time each reading covers
+    hours_at_limit: float  # time at or above AT_LIMIT_PCT, in hours
+
+
+@dataclass(frozen=True)
+class LimitReport:
+    key: str
+    kind: str
+    name: str
+    this_week: Optional[PeriodStats]
+    week_before: Optional[PeriodStats]
+
+
+Reading = Tuple[int, float, int]  # (t, pct, reset), as in history.py
+
+
+def period_stats(readings: Sequence[Reading], start: float, end: float) -> Optional[PeriodStats]:
+    """Stats of the readings (oldest first) with start <= t < end; None when there are none.
+    Each reading covers the time to the next one, capped at REPORT_MAX_GAP_SECONDS and cut at
+    the period's end and at the reset of its limit (the percentage starts over there)."""
+    peak, weighted, covered, at_limit = None, 0.0, 0.0, 0.0
+    for i, (t, pct, reset) in enumerate(readings):
+        if not start <= t < end:
+            continue
+        until = min(end, t + REPORT_MAX_GAP_SECONDS)
+        if i + 1 < len(readings):
+            until = min(until, readings[i + 1][0])
+        if reset > t:
+            until = min(until, reset)
+        seconds = max(0.0, until - t)
+        peak = pct if peak is None else max(peak, pct)
+        weighted += pct * seconds
+        covered += seconds
+        if pct >= AT_LIMIT_PCT:
+            at_limit += seconds
+    if peak is None:
+        return None
+    count = sum(1 for t, _, _ in readings if start <= t < end)
+    average = weighted / covered if covered else sum(
+        p for t, p, _ in readings if start <= t < end) / count
+    return PeriodStats(peak, average, at_limit / 3600)
+
+
+def weekly_report(records: Sequence[Mapping], now: float) -> List[LimitReport]:
+    """records: UsageHistory.records(). One row per account limit seen in the last 14 days,
+    accounts in the order of their first line, then 5-hour before weekly, then by name."""
+    week = REPORT_DAYS * 86400
+    series: Dict[Tuple[str, str, str], List[Reading]] = {}
+    order: Dict[str, int] = {}
+    for r in sorted(records, key=lambda r: r["t"]):
+        order.setdefault(r["key"], len(order))
+        series.setdefault((r["key"], r["kind"], r["name"]), []).append(
+            (r["t"], r["pct"], r["reset"]))
+    rows = []
+    for (key, kind, name), readings in sorted(
+            series.items(), key=lambda kv: (order[kv[0][0]], kv[0][1], kv[0][2])):
+        this_week = period_stats(readings, now - week, now + 1)
+        week_before = period_stats(readings, now - 2 * week, now - week)
+        if this_week or week_before:
+            rows.append(LimitReport(key, kind, name, this_week, week_before))
+    return rows
+
+
+def format_report(rows: Sequence[LimitReport], labels: Mapping[str, str], tr: Translator,
+                  window_name: Callable[[Window], str]) -> str:
+    """The plain-text table of --report. labels: cache_key -> account label."""
+    if not rows:
+        return tr("report_empty") + "\n"
+    stat_cols = [tr("report_peak"), tr("report_avg"), tr("report_hours")]
+
+    def cells(s: Optional[PeriodStats]) -> List[str]:
+        if s is None:
+            return ["-", "-", "-"]
+        return ["%d%%" % round(s.peak), "%d%%" % round(s.average), "%.1f" % s.hours_at_limit]
+
+    table = [[tr("report_account"), tr("report_limit")] + stat_cols + stat_cols]
+    for r in rows:
+        table.append([labels.get(r.key, r.key[:8]),
+                      window_name(Window(r.kind, None, 0, 0, r.name))]
+                     + cells(r.this_week) + cells(r.week_before))
+    widths = [max(len(line[i]) for line in table) for i in range(len(table[0]))]
+
+    def line(parts: List[str]) -> str:
+        return "  ".join(p.ljust(w) if i < 2 else p.rjust(w)
+                         for i, (p, w) in enumerate(zip(parts, widths))).rstrip()
+
+    first_stat = sum(widths[:2]) + 4
+    span = sum(widths[2:5]) + 4
+    head = " " * first_stat + tr("report_this_week").ljust(span + 2) + tr("report_week_before")
+    return "\n".join([tr("report_title"), "", head.rstrip()] + [line(p) for p in table]) + "\n"
 
 
 # ---------- claude_usage/tray.py ----------
@@ -3334,10 +3461,11 @@ class XbarRenderer:
 
 import json
 import sys
+import time
 from typing import List, Optional
 
 
-USAGE = """usage: claude-usage [--force | --statusline [--session] | --json | --best | --history |
+USAGE = """usage: claude-usage [--force | --statusline [--session] | --json | --best | --history | --report |
                      --update | --check-update | --tray |
                      --lang vi|en | --show LABEL | --hide LABEL | --compact on|off |
                      --colors on|off]
@@ -3352,7 +3480,9 @@ USAGE = """usage: claude-usage [--force | --statusline [--session] | --json | --
   --json          print every account's cached limits as JSON; never probes either
   --best          print the config folder of the Claude account with the most room left
                   (the menu's suggestion), from the cache; exit 1 when it has none (a token)
-  --history       print the recorded history of every probe as CSV (kept about 8 days)
+  --history       print the recorded history of every probe as CSV (kept about 15 days)
+  --report        print a weekly table per account and limit: peak, average and hours at 100%
+                  for the last 7 days and the 7 days before, from the recorded history
   --update        install the latest release over this file
   --check-update  ask GitHub for the latest release now (the menu then offers it)
   --tray          run as a tray icon (Windows, Linux desktops without Argos)
@@ -3471,6 +3601,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     elif args == ["--history"]:
         services = build(host)
         write_utf8(services.history.csv(services.app.labels()))
+    elif args == ["--report"]:
+        services = build(host)
+        rows = weekly_report(services.history.records(), time.time())
+        write_utf8(format_report(rows, services.app.labels(), services.tr,
+                                 services.presenter.window_name))
     elif args == ["--tray"]:
         run_tray(host)
     elif setting_from_args(args):

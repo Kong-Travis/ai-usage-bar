@@ -1,6 +1,6 @@
 """Local usage history: every probe's numbers, one JSON line per limit, in
 ~/.cache/claude-usage/history.jsonl. It gives pace the recent rate (pace.recent_rate) and
---history its CSV. Best effort throughout: history that cannot be read or written never
+--history its CSV and --report its numbers. Best effort throughout: history that cannot be read or written never
 breaks the menu.
 
 Several processes write at once (SwiftBar's run every minute, the tray, --force), so each
@@ -25,8 +25,9 @@ from .domain import SAME_PERIOD_SECONDS, Clock, Usage, Window
 from .pace import Pace, Sample, project_pace
 
 HISTORY_FILE = "history.jsonl"
-HISTORY_KEEP_SECONDS = 8 * 86400
-HISTORY_TRIM_AFTER_SECONDS = 9 * 86400
+# Two full weeks, so --report can set the last 7 days against the 7 before.
+HISTORY_KEEP_SECONDS = 15 * 86400
+HISTORY_TRIM_AFTER_SECONDS = 16 * 86400
 HISTORY_MAX_BYTES = 16 * 1024 * 1024
 # Pace reads only the end of the file: far more than 90 minutes of samples for a dozen accounts.
 HISTORY_TAIL_BYTES = 512 * 1024

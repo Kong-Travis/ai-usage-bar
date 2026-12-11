@@ -73,16 +73,16 @@ class HistoryTest(unittest.TestCase):
         self.history.record("k1", usage(11.0, T0 + 3600))
         self.assertEqual(len(self.history.samples("k1", five)), 2)
 
-    def test_old_lines_are_trimmed_once_the_first_is_nine_days_old(self):
-        for day in range(9):
+    def test_old_lines_are_trimmed_once_the_first_is_sixteen_days_old(self):
+        for day in range(16):
             self.clock.t = T0 + day * DAY
             self.history.record("k1", usage(float(day), T0 + day * DAY + 3600))
-        self.assertEqual(self.lines()[0]["t"], T0)  # 8 days old: nothing trimmed yet
-        self.clock.t = T0 + 9 * DAY + 60
+        self.assertEqual(self.lines()[0]["t"], T0)  # 15 days old: nothing trimmed yet
+        self.clock.t = T0 + 16 * DAY + 60
         self.history.record("k1", usage(9.0, self.clock.t + 3600))
-        # Kept: the last 8 days (days 2..9).
+        # Kept: the last 15 days (days 2..16).
         self.assertEqual(sorted({r["t"] for r in self.lines()}),
-                         [T0 + d * DAY for d in range(2, 9)] + [T0 + 9 * DAY + 60])
+                         [T0 + d * DAY for d in range(2, 16)] + [T0 + 16 * DAY + 60])
 
     def test_a_bad_first_line_or_an_oversized_file_still_gets_trimmed(self):
         os.makedirs(os.path.dirname(self.history.path))

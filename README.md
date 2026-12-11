@@ -102,11 +102,15 @@ distribution.
   ```
 
 - History: every check of an account appends its numbers to
-  `~/.cache/claude-usage/history.jsonl` (about 8 days are kept). Once it holds at least 3
+  `~/.cache/claude-usage/history.jsonl` (about 15 days are kept). Once it holds at least 3
   readings over the last 60-90 minutes, the "runs out" warning, its notification and the
   most-room suggestion use that recent rate for the next 5 hours and the limit's average after
   that, so a burst that has stopped stops warning and one that just started warns at once.
-  `--history` prints it as CSV (`time,account,key,kind,name,pct,reset`).
+  `--history` prints it as CSV (`time,account,key,kind,name,pct,reset`). `--report` prints a
+  plain-text table per account and limit: the peak, the average and the hours spent at or above
+  100% over the last 7 days, next to the 7 days before (CLI only, not in the menu). Each reading
+  counts for the time up to the next one, at most 15 minutes, so a sleeping Mac is not counted
+  as time at the limit.
 - On Linux and Windows a Claude browser login can expire while `claude` is not running; the menu
   then says so, and opening `claude` once renews it.
 - Too many accounts in the bar? Untick "Hiện trên thanh menu" / "Show in the menu bar" under an
