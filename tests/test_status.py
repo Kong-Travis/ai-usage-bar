@@ -50,8 +50,13 @@ class ServiceStatusInTheMenu(unittest.TestCase):
             self.assertEqual(len(self.status_requests(server)), 1)
 
     def test_a_status_word_this_version_does_not_know_is_still_trouble(self):
-        with FakeServer(self.plans, components={CLAUDE_CODE: "full_outage"}) as server:
+        with FakeServer(self.plans, components={CLAUDE_CODE: "new_word"}) as server:
             self.assertIn("Service status: having problems |", self.menu(server))
+
+    def test_a_full_outage_is_a_major_outage_and_outranks_a_degraded_part(self):
+        parts = {CLAUDE_API: "degraded_performance", CLAUDE_CODE: "full_outage"}
+        with FakeServer(self.plans, components=parts) as server:
+            self.assertIn("Service status: major outage |", self.menu(server))
 
     def test_a_dead_status_page_hides_the_old_trouble_and_is_not_asked_every_minute(self):
         path = self.home.write(".cache/claude-usage/status-claude.json",

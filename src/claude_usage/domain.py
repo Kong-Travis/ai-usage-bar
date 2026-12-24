@@ -28,6 +28,8 @@ PROVIDER_NAMES = {CLAUDE: "Claude Code", CODEX: "Codex", AGY: "Antigravity"}
 SERVICE_OK, OTHER_TROUBLE = "operational", "other_trouble"
 SERVICE_TROUBLES = ("major_outage", "partial_outage", "degraded_performance", "under_maintenance",
                     OTHER_TROUBLE)
+# Other words for those states: OpenAI's page (incident.io) says "full_outage".
+SERVICE_SYNONYMS = {"full_outage": "major_outage"}
 
 # Resets reported within this many seconds of each other belong to the same limit period
 # (a reset time computed from "resets in N seconds" moves a little on every probe).

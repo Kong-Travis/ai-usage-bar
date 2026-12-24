@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from typing import Mapping, Optional
 
-from .domain import OTHER_TROUBLE, SERVICE_OK, SERVICE_TROUBLES, ServiceTrouble, StatusPage
+from .domain import (OTHER_TROUBLE, SERVICE_OK, SERVICE_SYNONYMS, SERVICE_TROUBLES, ServiceTrouble,
+                     StatusPage)
 from .infra import HttpClient, JsonCache
 
 
@@ -39,7 +40,8 @@ class ServiceStatus:
         the page cannot be read."""
         try:
             r = self._http.request(page.api + "/api/v2/summary.json", timeout=5)
-            found = {c["status"] for c in r.json()["components"] if c["id"] in page.components}
+            found = {SERVICE_SYNONYMS.get(c["status"], c["status"])
+                     for c in r.json()["components"] if c["id"] in page.components}
         except Exception:
             return ""
         found.discard(SERVICE_OK)
