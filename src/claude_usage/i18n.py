@@ -53,6 +53,7 @@ CATALOG: Dict[str, Dict[str, str]] = {
     "partial_outage": {VI: "gián đoạn một phần", EN: "partial outage"},
     "degraded_performance": {VI: "hoạt động chậm hoặc hay lỗi", EN: "degraded performance"},
     "under_maintenance": {VI: "đang bảo trì", EN: "under maintenance"},
+    "other_trouble": {VI: "đang gặp sự cố", EN: "having problems"},
     "stale_data": {VI: "Số liệu cũ, lần cập nhật vừa rồi bị lỗi",
                    EN: "Old numbers, the last refresh failed"},
     "error_line": {VI: "Lỗi: {error}", EN: "Error: {error}"},

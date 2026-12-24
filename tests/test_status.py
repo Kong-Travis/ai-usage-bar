@@ -42,14 +42,15 @@ class ServiceStatusInTheMenu(unittest.TestCase):
                          "sfcolor=#c93400,#ff9f0a href=https://status.claude.com")
         self.assertIn("5-hour: 10%", "\n".join(lines))
 
-    def test_trouble_elsewhere_or_an_unknown_word_shows_nothing(self):
-        for parts in ({CLAUDE_AI: "major_outage", CLAUDE_CODE: "operational"},
-                      {CLAUDE_CODE: "something_new"}):
-            with self.subTest(parts), FakeServer(self.plans, components=parts) as server:
-                self.home.write(".cache/claude-usage/status-claude.json", "{}")
-                os.utime(os.path.join(self.home.path, ".cache/claude-usage/status-claude.json"), (0, 0))
-                self.assertNotIn("Service status", self.menu(server))
-                self.assertEqual(len(self.status_requests(server)), 1)
+    def test_trouble_elsewhere_shows_nothing(self):
+        parts = {CLAUDE_AI: "major_outage", CLAUDE_CODE: "operational"}
+        with FakeServer(self.plans, components=parts) as server:
+            self.assertNotIn("Service status", self.menu(server))
+            self.assertEqual(len(self.status_requests(server)), 1)
+
+    def test_a_status_word_this_version_does_not_know_is_still_trouble(self):
+        with FakeServer(self.plans, components={CLAUDE_CODE: "full_outage"}) as server:
+            self.assertIn("Service status: having problems |", self.menu(server))
 
     def test_a_dead_status_page_hides_the_old_trouble_and_is_not_asked_every_minute(self):
         path = self.home.write(".cache/claude-usage/status-claude.json",

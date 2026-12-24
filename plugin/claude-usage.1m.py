@@ -41,8 +41,11 @@ CLAUDE, CODEX, AGY = "claude", "codex", "agy"
 PROVIDERS = (CLAUDE, CODEX, AGY)  # menu order
 PROVIDER_NAMES = {CLAUDE: "Claude Code", CODEX: "Codex", AGY: "Antigravity"}
 
-# Statuspage component states that are trouble, worst first. OpenAI's page uses the same words.
-SERVICE_TROUBLES = ("major_outage", "partial_outage", "degraded_performance", "under_maintenance")
+# Statuspage component states that are trouble, worst first. The last one stands for any other
+# word but "operational": OpenAI does not document the words its page uses.
+SERVICE_OK, OTHER_TROUBLE = "operational", "other_trouble"
+SERVICE_TROUBLES = ("major_outage", "partial_outage", "degraded_performance", "under_maintenance",
+                    OTHER_TROUBLE)
 
 # Resets reported within this many seconds of each other belong to the same limit period
 # (a reset time computed from "resets in N seconds" moves a little on every probe).
@@ -715,6 +718,7 @@ CATALOG: Dict[str, Dict[str, str]] = {
     "partial_outage": {VI: "gián đoạn một phần", EN: "partial outage"},
     "degraded_performance": {VI: "hoạt động chậm hoặc hay lỗi", EN: "degraded performance"},
     "under_maintenance": {VI: "đang bảo trì", EN: "under maintenance"},
+    "other_trouble": {VI: "đang gặp sự cố", EN: "having problems"},
     "stale_data": {VI: "Số liệu cũ, lần cập nhật vừa rồi bị lỗi",
                    EN: "Old numbers, the last refresh failed"},
     "error_line": {VI: "Lỗi: {error}", EN: "Error: {error}"},
@@ -2955,11 +2959,11 @@ class ServiceStatus:
         the page cannot be read."""
         try:
             r = self._http.request(page.api + "/api/v2/summary.json", timeout=5)
-            found = {c.get("status") for c in r.json()["components"]
-                     if c.get("id") in page.components}
+            found = {c["status"] for c in r.json()["components"] if c["id"] in page.components}
         except Exception:
             return ""
-        return next((s for s in SERVICE_TROUBLES if s in found), "")
+        found.discard(SERVICE_OK)
+        return next((s for s in SERVICE_TROUBLES if s in found), OTHER_TROUBLE if found else "")
 
 
 # ---------- claude_usage/platform_setup.py ----------
