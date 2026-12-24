@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Callable, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Callable, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
-from .domain import (AGY, CLAUDE, CODEX, FIVE_HOUR, PROVIDER_NAMES, PROVIDERS, WEEKLY, AccountRow,
-                     Clock, Window)
+from .domain import (AGY, CLAUDE, CODEX, FIVE_HOUR, PROVIDER_NAMES, PROVIDERS, SERVICE_TROUBLES, WEEKLY,
+                     AccountRow, Clock, ServiceTrouble, Window)
 from .i18n import EN, VI, Translator
 from .pace import Pace, most_room, project_pace
 
@@ -204,9 +204,11 @@ class Presenter:
         return "%s %d%%" % (TITLE_BRAND, round(worst)), "number_worst_all"
 
     def present(self, rows: Sequence[AccountRow], new_tag: Optional[str],
-                up_to_date: bool = False) -> Menu:
+                up_to_date: bool = False,
+                troubles: Mapping[str, ServiceTrouble] = {}) -> Menu:
         """new_tag: the newer release to offer, or None. up_to_date: the last release check
-        found nothing newer (False when it could not tell)."""
+        found nothing newer (False when it could not tell). troubles: provider -> what its
+        status page reports, only for providers in trouble."""
         tr = self._tr
         update = self.update_items(new_tag)
         if not rows:
@@ -237,6 +239,8 @@ class Presenter:
                 provider = r.provider
                 items.append(MenuItem(PROVIDER_NAMES.get(provider, provider), color=GRAY, size=12,
                                       icon=provider))
+                if provider in troubles:
+                    items.append(self.trouble_item(troubles[provider]))
             items += self.account_items(r)
         best = self.most_room(rows) if sum(r.provider == CLAUDE for r in rows) > 1 else None
         if best:
@@ -293,6 +297,12 @@ class Presenter:
         else:
             return None
         return MenuItem(text, color=color, size=11, icon=WARNING_ICON)
+
+    def trouble_item(self, t: ServiceTrouble) -> MenuItem:
+        """The provider itself is in trouble: a click opens its status page."""
+        return MenuItem(self._tr("service_status", status=self._tr(t.status)), size=11,
+                        color=CRIT_COLOR if t.status == SERVICE_TROUBLES[0] else WARN_COLOR,
+                        icon=WARNING_ICON, action=Action(OPEN, t.url))
 
     def account_items(self, r: AccountRow) -> List[MenuItem]:
         u = r.usage

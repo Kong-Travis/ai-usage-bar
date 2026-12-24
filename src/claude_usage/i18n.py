@@ -47,6 +47,12 @@ CATALOG: Dict[str, Dict[str, str]] = {
         EN: "Log in with `claude`, `codex login` or `agy`, "
             "or add a token to ~/.config/claude-usage.conf"},
     "usage_unreadable": {VI: "Không đọc được hạn mức", EN: "Could not read the limits"},
+    # Under a provider's name, only while its status page reports trouble (SERVICE_TROUBLES).
+    "service_status": {VI: "Tình trạng dịch vụ: {status}", EN: "Service status: {status}"},
+    "major_outage": {VI: "ngừng hoạt động diện rộng", EN: "major outage"},
+    "partial_outage": {VI: "gián đoạn một phần", EN: "partial outage"},
+    "degraded_performance": {VI: "hoạt động chậm hoặc hay lỗi", EN: "degraded performance"},
+    "under_maintenance": {VI: "đang bảo trì", EN: "under maintenance"},
     "stale_data": {VI: "Số liệu cũ, lần cập nhật vừa rồi bị lỗi",
                    EN: "Old numbers, the last refresh failed"},
     "error_line": {VI: "Lỗi: {error}", EN: "Error: {error}"},

@@ -7,12 +7,13 @@ from dataclasses import dataclass
 from typing import Dict, List, Mapping, Tuple
 
 from .app import RunLog, UsageApp
-from .config import (EMAIL_EVERY, MAX_IN_TITLE, MODEL_WINDOWS, PLUGIN_PATH_IN_REPO, PROBE_EVERY,
-                     PROBE_MODELS, REPO, REPO_URL, SHOW_SUPPORT, UPDATE_EVERY, VERSION,
-                     Endpoints)
+from .config import (CLAUDE_STATUS_COMPONENTS, CLAUDE_STATUS_URL, CODEX_STATUS_COMPONENTS,
+                     CODEX_STATUS_URL, EMAIL_EVERY, MAX_IN_TITLE, MODEL_WINDOWS,
+                     PLUGIN_PATH_IN_REPO, PROBE_EVERY, PROBE_MODELS, REPO, REPO_URL, SHOW_SUPPORT,
+                     STATUS_EVERY, UPDATE_EVERY, VERSION, Endpoints)
 from .antigravity import AgyReader, AgySource
 from .codex import CodexReader, CodexSource
-from .domain import AGY, CLAUDE, CODEX, AccountSource, Clock, SystemClock, UsageReader
+from .domain import AGY, CLAUDE, CODEX, AccountSource, Clock, StatusPage, SystemClock, UsageReader
 from .history import UsageHistory
 from .i18n import Translator, normalize_language
 from .infra import CliLocator, HttpClient, JsonCache, UrllibHttpClient
@@ -22,6 +23,7 @@ from .sources import (POSIX_RC_FILES, WINDOWS_RC_FILES, AccountRegistry, ConfigD
                       ConfTokenSource, CredentialsFileSource, EnvTokenSource, FallbackSource, Keychain,
                       KeychainSource, ShellFiles, ShellTokenSource, UserConfig, is_posix_script,
                       is_windows_script, windows_registry_token)
+from .status import ServiceStatus
 from .updater import ReleaseChecker, SelfUpdater
 from .usage import IdentityService, ProfileClient, UsageProbe, UsageService
 from .view import Presenter
@@ -138,6 +140,10 @@ def build(host: Host, clock: Clock = None, http: HttpClient = None,
     alerts = LimitAlerts(notifier if notifier and config.notify else NullNotifier(), cache, tr,
                          config.crit, presenter.time_left, presenter.window_name, clock,
                          pace=history.pace)
+    # Antigravity has no entry: no status page with this API is known for it.
+    status = ServiceStatus(http, cache, STATUS_EVERY, {
+        CLAUDE: StatusPage(CLAUDE_STATUS_URL, endpoints.claude_status, CLAUDE_STATUS_COMPONENTS),
+        CODEX: StatusPage(CODEX_STATUS_URL, endpoints.codex_status, CODEX_STATUS_COMPONENTS)})
     app = UsageApp(
         registry=AccountRegistry(sources),
         usage=UsageService(readers, cache, PROBE_EVERY, history=history.record),
@@ -148,6 +154,7 @@ def build(host: Host, clock: Clock = None, http: HttpClient = None,
         version=VERSION,
         # No alerts for an account the user took out of the bar.
         alerts=lambda rows: alerts.check([r for r in rows if r.label not in config.hidden]),
+        trouble=status.trouble,
     )
     updater = SelfUpdater(http, releases, endpoints.github_raw, REPO, PLUGIN_PATH_IN_REPO, VERSION,
                           host.self_path)

@@ -25,7 +25,8 @@ def credentials(expires_at_ms: int) -> str:
 
 def run(bundle: str, home: FakeHome, server: FakeServer, **env: str) -> str:
     full_env = {"HOME": home.path, "PATH": os.environ.get("PATH", ""),
-                "CLAUDE_USAGE_API": server.url, "CLAUDE_USAGE_GITHUB": server.url}
+                "CLAUDE_USAGE_API": server.url, "CLAUDE_USAGE_GITHUB": server.url,
+                "CLAUDE_USAGE_STATUS": server.url}
     full_env.update(env)
     out = subprocess.run([sys.executable, bundle], env=full_env, capture_output=True, text=True,
                          timeout=60)

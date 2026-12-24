@@ -41,6 +41,9 @@ CLAUDE, CODEX, AGY = "claude", "codex", "agy"
 PROVIDERS = (CLAUDE, CODEX, AGY)  # menu order
 PROVIDER_NAMES = {CLAUDE: "Claude Code", CODEX: "Codex", AGY: "Antigravity"}
 
+# Statuspage component states that are trouble, worst first. OpenAI's page uses the same words.
+SERVICE_TROUBLES = ("major_outage", "partial_outage", "degraded_performance", "under_maintenance")
+
 # Resets reported within this many seconds of each other belong to the same limit period
 # (a reset time computed from "resets in N seconds" moves a little on every probe).
 SAME_PERIOD_SECONDS = 3600
@@ -48,6 +51,22 @@ SAME_PERIOD_SECONDS = 3600
 # Window kinds every provider shares. Anything else is shown under its own name.
 FIVE_HOUR, WEEKLY = "5h", "7d"
 FIVE_HOUR_SECONDS, WEEK_SECONDS = 5 * 3600, 7 * 86400
+
+
+@dataclass(frozen=True)
+class StatusPage:
+    """A provider's public status page. url: for the user. api: base of its /api/v2.
+    components: ids of the parts the coding agent depends on; ids survive a rename."""
+    url: str
+    api: str
+    components: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ServiceTrouble:
+    """What a provider's status page reports now. status: one of SERVICE_TROUBLES."""
+    status: str
+    url: str
 
 
 @dataclass(frozen=True)
@@ -602,6 +621,13 @@ WARN_PCT, CRIT_PCT = 70, 90
 PROBE_EVERY = 180      # each probe costs a few tokens of quota
 EMAIL_EVERY = 86400
 UPDATE_EVERY = 3600  # one GitHub call an hour; the unauthenticated limit is 60 per IP
+STATUS_EVERY = 300
+CLAUDE_STATUS_URL = "https://status.claude.com"
+CODEX_STATUS_URL = "https://status.openai.com"
+# Components of those pages: "Claude API (api.anthropic.com)" and "Claude Code"; "Codex API"
+# and Codex "CLI". The rest (claude.ai, ChatGPT, images...) does not stop a coding agent.
+CLAUDE_STATUS_COMPONENTS = ("k8w3r06qmzrp", "yyzkbfz2thpt")
+CODEX_STATUS_COMPONENTS = ("01KMP3KP5MGE23B80K1EK4S8PV", "01KMKFAMWKNQ84Z1766MV08ZDE")
 MAX_IN_TITLE = 4
 # Fable first: only a Fable request returns the per-model weekly windows.
 PROBE_MODELS = ("claude-fable-5-1", "claude-haiku-5-5")
@@ -617,6 +643,8 @@ class Endpoints:
     api: str = "https://api.anthropic.com"
     github_api: str = "https://api.github.com"
     github_raw: str = "https://raw.githubusercontent.com"
+    claude_status: str = CLAUDE_STATUS_URL
+    codex_status: str = CODEX_STATUS_URL
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Endpoints:
@@ -625,6 +653,8 @@ class Endpoints:
             api=env.get("CLAUDE_USAGE_API", default.api),
             github_api=env.get("CLAUDE_USAGE_GITHUB", default.github_api),
             github_raw=env.get("CLAUDE_USAGE_GITHUB_RAW", default.github_raw),
+            claude_status=env.get("CLAUDE_USAGE_STATUS", default.claude_status),
+            codex_status=env.get("CLAUDE_USAGE_STATUS", default.codex_status),
         )
 
 
@@ -679,6 +709,12 @@ CATALOG: Dict[str, Dict[str, str]] = {
         EN: "Log in with `claude`, `codex login` or `agy`, "
             "or add a token to ~/.config/claude-usage.conf"},
     "usage_unreadable": {VI: "Không đọc được hạn mức", EN: "Could not read the limits"},
+    # Under a provider's name, only while its status page reports trouble (SERVICE_TROUBLES).
+    "service_status": {VI: "Tình trạng dịch vụ: {status}", EN: "Service status: {status}"},
+    "major_outage": {VI: "ngừng hoạt động diện rộng", EN: "major outage"},
+    "partial_outage": {VI: "gián đoạn một phần", EN: "partial outage"},
+    "degraded_performance": {VI: "hoạt động chậm hoặc hay lỗi", EN: "degraded performance"},
+    "under_maintenance": {VI: "đang bảo trì", EN: "under maintenance"},
     "stale_data": {VI: "Số liệu cũ, lần cập nhật vừa rồi bị lỗi",
                    EN: "Old numbers, the last refresh failed"},
     "error_line": {VI: "Lỗi: {error}", EN: "Error: {error}"},
@@ -1770,7 +1806,7 @@ def most_room(rows: Sequence[AccountRow], now: float,
 
 import re
 from dataclasses import dataclass
-from typing import Callable, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Callable, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 
 REFRESH, UPDATE, OPEN, QUIT, LANGUAGE = "refresh", "update", "open", "quit", "language"
@@ -1967,9 +2003,11 @@ class Presenter:
         return "%s %d%%" % (TITLE_BRAND, round(worst)), "number_worst_all"
 
     def present(self, rows: Sequence[AccountRow], new_tag: Optional[str],
-                up_to_date: bool = False) -> Menu:
+                up_to_date: bool = False,
+                troubles: Mapping[str, ServiceTrouble] = {}) -> Menu:
         """new_tag: the newer release to offer, or None. up_to_date: the last release check
-        found nothing newer (False when it could not tell)."""
+        found nothing newer (False when it could not tell). troubles: provider -> what its
+        status page reports, only for providers in trouble."""
         tr = self._tr
         update = self.update_items(new_tag)
         if not rows:
@@ -2000,6 +2038,8 @@ class Presenter:
                 provider = r.provider
                 items.append(MenuItem(PROVIDER_NAMES.get(provider, provider), color=GRAY, size=12,
                                       icon=provider))
+                if provider in troubles:
+                    items.append(self.trouble_item(troubles[provider]))
             items += self.account_items(r)
         best = self.most_room(rows) if sum(r.provider == CLAUDE for r in rows) > 1 else None
         if best:
@@ -2056,6 +2096,12 @@ class Presenter:
         else:
             return None
         return MenuItem(text, color=color, size=11, icon=WARNING_ICON)
+
+    def trouble_item(self, t: ServiceTrouble) -> MenuItem:
+        """The provider itself is in trouble: a click opens its status page."""
+        return MenuItem(self._tr("service_status", status=self._tr(t.status)), size=11,
+                        color=CRIT_COLOR if t.status == SERVICE_TROUBLES[0] else WARN_COLOR,
+                        icon=WARNING_ICON, action=Action(OPEN, t.url))
 
     def account_items(self, r: AccountRow) -> List[MenuItem]:
         u = r.usage
@@ -2143,10 +2189,13 @@ class UsageApp:
     def __init__(self, registry: AccountRegistry, usage: UsageService, identity: IdentityService,
                  releases: ReleaseChecker, presenter: Presenter, run_log: RunLog, version: str,
                  mapper: Callable[[Callable, Iterable], List] = map_parallel,
-                 alerts: Callable[[Sequence[AccountRow]], None] = lambda rows: None):
-        """alerts: shown the fresh rows of every menu, to notify when a limit gets close."""
+                 alerts: Callable[[Sequence[AccountRow]], None] = lambda rows: None,
+                 trouble: Callable[[str], Optional[ServiceTrouble]] = lambda provider: None):
+        """alerts: shown the fresh rows of every menu, to notify when a limit gets close.
+        trouble: provider -> what its status page reports (ServiceStatus.trouble)."""
         self._map = mapper
         self._alerts = alerts
+        self._trouble = trouble
         self._registry = registry
         self._usage = usage
         self._identity = identity
@@ -2211,8 +2260,11 @@ class UsageApp:
             self._run_log.write(rows)
             self._alerts(rows)
         newer = is_newer(tag, self._version)
+        providers = sorted({r.provider for r in rows})
+        troubles = {p: t for p, t in zip(providers, self._map(self._trouble, providers)) if t}
         return self._presenter.present(rows, tag if newer else None,
-                                       up_to_date=tag is not None and not newer)
+                                       up_to_date=tag is not None and not newer,
+                                       troubles=troubles)
 
     def refresh(self) -> None:
         """Probe every account now, ignoring the cache."""
@@ -2864,6 +2916,52 @@ def local_time(epoch: float) -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(epoch))
 
 
+# ---------- claude_usage/status.py ----------
+
+"""Service status of a provider, from its public status page. No account data is sent."""
+
+
+from typing import Mapping, Optional
+
+
+class ServiceStatus:
+    """The current trouble of each provider, asking its status page at most every max_age
+    seconds. A page that cannot be read counts as no trouble until the next check: an old
+    outage is never shown as current, and a dead page does not delay every redraw."""
+
+    def __init__(self, http: HttpClient, cache: JsonCache, max_age: float,
+                 pages: Mapping[str, StatusPage]):
+        """pages: provider -> its status page; a provider without one never has trouble."""
+        self._http = http
+        self._cache = cache
+        self._max_age = max_age
+        self._pages = pages
+
+    def trouble(self, provider: str) -> Optional[ServiceTrouble]:
+        page = self._pages.get(provider)
+        if page is None:
+            return None
+        name = "status-" + provider
+        cached = self._cache.fresh(name, self._max_age)
+        if isinstance(cached, dict):
+            status = cached.get("status")
+        else:
+            status = self._worst(page)
+            self._cache.save(name, {"status": status})
+        return ServiceTrouble(status, page.url) if status in SERVICE_TROUBLES else None
+
+    def _worst(self, page: StatusPage) -> str:
+        """The worst trouble among the page's watched components, "" when there is none or
+        the page cannot be read."""
+        try:
+            r = self._http.request(page.api + "/api/v2/summary.json", timeout=5)
+            found = {c.get("status") for c in r.json()["components"]
+                     if c.get("id") in page.components}
+        except Exception:
+            return ""
+        return next((s for s in SERVICE_TROUBLES if s in found), "")
+
+
 # ---------- claude_usage/platform_setup.py ----------
 
 """Composition root: the only place that knows which adapters each OS gets."""
@@ -2987,6 +3085,10 @@ def build(host: Host, clock: Clock = None, http: HttpClient = None,
     alerts = LimitAlerts(notifier if notifier and config.notify else NullNotifier(), cache, tr,
                          config.crit, presenter.time_left, presenter.window_name, clock,
                          pace=history.pace)
+    # Antigravity has no entry: no status page with this API is known for it.
+    status = ServiceStatus(http, cache, STATUS_EVERY, {
+        CLAUDE: StatusPage(CLAUDE_STATUS_URL, endpoints.claude_status, CLAUDE_STATUS_COMPONENTS),
+        CODEX: StatusPage(CODEX_STATUS_URL, endpoints.codex_status, CODEX_STATUS_COMPONENTS)})
     app = UsageApp(
         registry=AccountRegistry(sources),
         usage=UsageService(readers, cache, PROBE_EVERY, history=history.record),
@@ -2997,6 +3099,7 @@ def build(host: Host, clock: Clock = None, http: HttpClient = None,
         version=VERSION,
         # No alerts for an account the user took out of the bar.
         alerts=lambda rows: alerts.check([r for r in rows if r.label not in config.hidden]),
+        trouble=status.trouble,
     )
     updater = SelfUpdater(http, releases, endpoints.github_raw, REPO, PLUGIN_PATH_IN_REPO, VERSION,
                           host.self_path)

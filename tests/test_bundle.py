@@ -66,7 +66,7 @@ class BundleShape(unittest.TestCase):
             with open(os.path.join(home, ".config", "claude-usage.conf"), "w") as f:
                 f.write("keychain = off\n")
             env = base_env(home)
-            env["CLAUDE_USAGE_GITHUB"] = "http://127.0.0.1:9"
+            env["CLAUDE_USAGE_GITHUB"] = env["CLAUDE_USAGE_STATUS"] = "http://127.0.0.1:9"
             out = subprocess.run([sys.executable, "-I", path], cwd=tmp, env=env,
                                  capture_output=True, text=True, encoding="utf-8", timeout=60)
             self.assertEqual(out.returncode, 0, out.stderr)
@@ -105,7 +105,7 @@ class OldReleaseCanUpdate(unittest.TestCase):
             os.makedirs(os.path.join(tmp, ".config"), exist_ok=True)
             with open(os.path.join(tmp, ".config", "claude-usage.conf"), "w") as f:
                 f.write("keychain = off\n")
-            env["CLAUDE_USAGE_GITHUB"] = "http://127.0.0.1:9"
+            env["CLAUDE_USAGE_GITHUB"] = env["CLAUDE_USAGE_STATUS"] = "http://127.0.0.1:9"
             run = subprocess.run([sys.executable, "-I", old_path], env=env, cwd=tmp,
                                  capture_output=True, text=True, encoding="utf-8", timeout=60)
             self.assertEqual(run.returncode, 0, run.stderr)

@@ -15,6 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUNDLE = os.path.join(ROOT, "plugin", "claude-usage.1m.py")
 PREFIX = "anthropic-ratelimit-unified-"
+DOWN = {"down": "down"}  # FakeServer(components=DOWN): the status page itself answers HTTP 500
 
 
 def claude_usage(five, five_reset, weekly, weekly_reset, models=()):
@@ -51,8 +52,10 @@ class Plan:
 
 class FakeServer:
     def __init__(self, plans: dict[str, Plan] | None = None, latest_tag: str = "v0.0.1",
-                 plugin_code: str | None = None):
+                 plugin_code: str | None = None, components: dict[str, str] | None = None):
+        """components: status page component id -> status, or DOWN."""
         self.plans = plans or {}
+        self.components = {} if components is None else components
         self.latest_tag = latest_tag
         self.plugin_code = plugin_code  # served as the raw plugin file at latest_tag
         self.requests: list[tuple[str, str, str]] = []  # (method, path, model or "")
@@ -80,6 +83,12 @@ class FakeServer:
                 elif (server.plugin_code is not None
                       and self.path.endswith("/%s/plugin/claude-usage.1m.py" % server.latest_tag)):
                     self._send(200, server.plugin_code.encode("utf-8"))
+                elif self.path == "/api/v2/summary.json":
+                    if server.components is DOWN:
+                        self._send(500)
+                    else:
+                        self._send(200, json.dumps({"components": [
+                            {"id": i, "status": s} for i, s in server.components.items()]}).encode())
                 elif self.path == "/api/oauth/profile":
                     plan = server.plans.get(self._token())
                     if plan and plan.email:
@@ -170,7 +179,8 @@ def base_env(home: str) -> dict:
 def run_plugin(home: FakeHome, server: FakeServer, *args: str, plugin: str = BUNDLE,
                extra_env: dict[str, str] | None = None) -> str:
     env = base_env(home.path)
-    env.update({"CLAUDE_USAGE_API": server.url, "CLAUDE_USAGE_GITHUB": server.url})
+    env.update({"CLAUDE_USAGE_API": server.url, "CLAUDE_USAGE_GITHUB": server.url,
+                "CLAUDE_USAGE_STATUS": server.url})
     env.update(extra_env or {})
     out = subprocess.run([sys.executable, plugin] + list(args), env=env, capture_output=True,
                          text=True, encoding="utf-8", timeout=60)

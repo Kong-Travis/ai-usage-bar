@@ -7,7 +7,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple, TypeVar
 
-from .domain import Account, AccountRow, ClaudeSession, Clock, Usage
+from .domain import Account, AccountRow, ClaudeSession, Clock, ServiceTrouble, Usage
 from .sources import AccountRegistry
 from .updater import ReleaseChecker, is_newer
 from .usage import IdentityService, UsageService
@@ -53,10 +53,13 @@ class UsageApp:
     def __init__(self, registry: AccountRegistry, usage: UsageService, identity: IdentityService,
                  releases: ReleaseChecker, presenter: Presenter, run_log: RunLog, version: str,
                  mapper: Callable[[Callable, Iterable], List] = map_parallel,
-                 alerts: Callable[[Sequence[AccountRow]], None] = lambda rows: None):
-        """alerts: shown the fresh rows of every menu, to notify when a limit gets close."""
+                 alerts: Callable[[Sequence[AccountRow]], None] = lambda rows: None,
+                 trouble: Callable[[str], Optional[ServiceTrouble]] = lambda provider: None):
+        """alerts: shown the fresh rows of every menu, to notify when a limit gets close.
+        trouble: provider -> what its status page reports (ServiceStatus.trouble)."""
         self._map = mapper
         self._alerts = alerts
+        self._trouble = trouble
         self._registry = registry
         self._usage = usage
         self._identity = identity
@@ -121,8 +124,11 @@ class UsageApp:
             self._run_log.write(rows)
             self._alerts(rows)
         newer = is_newer(tag, self._version)
+        providers = sorted({r.provider for r in rows})
+        troubles = {p: t for p, t in zip(providers, self._map(self._trouble, providers)) if t}
         return self._presenter.present(rows, tag if newer else None,
-                                       up_to_date=tag is not None and not newer)
+                                       up_to_date=tag is not None and not newer,
+                                       troubles=troubles)
 
     def refresh(self) -> None:
         """Probe every account now, ignoring the cache."""

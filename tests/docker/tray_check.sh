@@ -7,7 +7,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 OUT=$(mktemp -d)
 export HOME=$(mktemp -d)                      # fake home, no accounts
 export CLAUDE_USAGE_GITHUB=http://127.0.0.1:9 # no real release check
-export CLAUDE_USAGE_API=http://127.0.0.1:9
+export CLAUDE_USAGE_API=http://127.0.0.1:9 CLAUDE_USAGE_STATUS=http://127.0.0.1:9
 FAILED=0
 check() { if eval "$1"; then echo "[ok] $2"; else echo "[x] $2"; FAILED=1; fi; }
 

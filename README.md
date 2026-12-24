@@ -56,6 +56,9 @@ distribution.
   `~/.codex-*` folder, one account each.
 - **Antigravity** needs the `agy` CLI installed and logged in. Limits are read with the official
   read-only `agy -p /usage --output-format json`.
+- When the Claude or Codex status page reports trouble with what these tools use (the API, Claude
+  Code, the Codex CLI), a line under the provider's name says so, e.g. "Service status: partial
+  outage"; click it to open the page. It is checked every 5 minutes, without any account data.
 - Cost: a Codex or Antigravity check spends no quota. A Claude check is a tiny 1-token request per
   account.
 - Refreshes every 3 minutes (or click "Làm mới ngay" / "Refresh now"). All accounts are read at the
@@ -167,6 +170,7 @@ The code lives in `src/claude_usage/` (Python 3.9, standard library only):
 | `antigravity.py` | the `agy` account and the `agy -p /usage` reader |
 | `pace.py` | pace and run-out projection ("will run out before the reset"), most-room ranking |
 | `history.py` | the local probe history (`history.jsonl`) behind the recent rate and `--history` |
+| `status.py` | trouble reported by the Claude and OpenAI status pages |
 | `notify.py` | notifications: on pace to run out, 90%, 100%, available again |
 | `updater.py` | release check and self-update |
 | `view.py`, `i18n.py` | the menu model and its Vietnamese / English text |

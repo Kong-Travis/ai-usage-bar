@@ -23,6 +23,9 @@ CLAUDE, CODEX, AGY = "claude", "codex", "agy"
 PROVIDERS = (CLAUDE, CODEX, AGY)  # menu order
 PROVIDER_NAMES = {CLAUDE: "Claude Code", CODEX: "Codex", AGY: "Antigravity"}
 
+# Statuspage component states that are trouble, worst first. OpenAI's page uses the same words.
+SERVICE_TROUBLES = ("major_outage", "partial_outage", "degraded_performance", "under_maintenance")
+
 # Resets reported within this many seconds of each other belong to the same limit period
 # (a reset time computed from "resets in N seconds" moves a little on every probe).
 SAME_PERIOD_SECONDS = 3600
@@ -30,6 +33,22 @@ SAME_PERIOD_SECONDS = 3600
 # Window kinds every provider shares. Anything else is shown under its own name.
 FIVE_HOUR, WEEKLY = "5h", "7d"
 FIVE_HOUR_SECONDS, WEEK_SECONDS = 5 * 3600, 7 * 86400
+
+
+@dataclass(frozen=True)
+class StatusPage:
+    """A provider's public status page. url: for the user. api: base of its /api/v2.
+    components: ids of the parts the coding agent depends on; ids survive a rename."""
+    url: str
+    api: str
+    components: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ServiceTrouble:
+    """What a provider's status page reports now. status: one of SERVICE_TROUBLES."""
+    status: str
+    url: str
 
 
 @dataclass(frozen=True)

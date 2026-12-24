@@ -9,7 +9,7 @@ set -u
 INSTALLER=$1
 KIND=${2:-gui}
 export CLAUDE_USAGE_NONINTERACTIVE=1
-export CLAUDE_USAGE_GITHUB=http://127.0.0.1:9 CLAUDE_USAGE_API=http://127.0.0.1:9
+export CLAUDE_USAGE_GITHUB=http://127.0.0.1:9 CLAUDE_USAGE_API=http://127.0.0.1:9 CLAUDE_USAGE_STATUS=http://127.0.0.1:9
 FAILED=0
 check() { if eval "$1"; then echo "[ok] $2"; else echo "[x] $2"; FAILED=1; fi; }
 files() { echo "--- files under \$HOME"; (cd "$HOME" && find . -type f -not -path './.cache/*' | sort | head -40); }
