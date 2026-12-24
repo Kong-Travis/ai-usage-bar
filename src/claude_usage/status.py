@@ -20,12 +20,13 @@ class ServiceStatus:
         self._max_age = max_age
         self._pages = pages
 
-    def trouble(self, provider: str) -> Optional[ServiceTrouble]:
+    def trouble(self, provider: str, force: bool = False) -> Optional[ServiceTrouble]:
+        """force: ask the page now, even within max_age."""
         page = self._pages.get(provider)
         if page is None:
             return None
         name = "status-" + provider
-        cached = self._cache.fresh(name, self._max_age)
+        cached = None if force else self._cache.fresh(name, self._max_age)
         if isinstance(cached, dict):
             status = cached.get("status")
         else:

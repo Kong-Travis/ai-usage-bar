@@ -5,6 +5,7 @@ import os
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple, TypeVar
 
 from .domain import Account, AccountRow, ClaudeSession, Clock, ServiceTrouble, Usage
@@ -54,7 +55,7 @@ class UsageApp:
                  releases: ReleaseChecker, presenter: Presenter, run_log: RunLog, version: str,
                  mapper: Callable[[Callable, Iterable], List] = map_parallel,
                  alerts: Callable[[Sequence[AccountRow]], None] = lambda rows: None,
-                 trouble: Callable[[str], Optional[ServiceTrouble]] = lambda provider: None):
+                 trouble: Callable[..., Optional[ServiceTrouble]] = lambda provider, force=False: None):
         """alerts: shown the fresh rows of every menu, to notify when a limit gets close.
         trouble: provider -> what its status page reports (ServiceStatus.trouble)."""
         self._map = mapper
@@ -131,8 +132,11 @@ class UsageApp:
                                        troubles=troubles)
 
     def refresh(self) -> None:
-        """Probe every account now, ignoring the cache."""
-        self._map(lambda acc: self._usage.usage(acc, force=True), self._registry.accounts())
+        """Probe every account and ask their status pages now, ignoring the cache."""
+        accounts = self._registry.accounts()
+        jobs: List[Callable[[], object]] = [partial(self._usage.usage, a, force=True) for a in accounts]
+        jobs += [partial(self._trouble, p, force=True) for p in sorted({a.provider for a in accounts})]
+        self._map(lambda job: job(), jobs)
 
     def newer_release(self, fresh: bool = False) -> Optional[str]:
         """fresh: ask GitHub now (Check for updates) instead of trusting the hourly cache."""

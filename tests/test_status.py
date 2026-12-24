@@ -13,6 +13,7 @@ HOUR, DAY = 3600, 86400
 EN = {"CLAUDE_USAGE_LANG": "en"}
 CLAUDE_AI, CLAUDE_API, CLAUDE_CODE = "rwppv331jlwc", "k8w3r06qmzrp", "yyzkbfz2thpt"
 CODEX_CLI, CODEX_WEB = "01KMKFAMWKNQ84Z1766MV08ZDE", "01JVCV8YSWZFRSM1G5CVP253SK"
+CODEX_API = "01KMP3KP5MGE23B80K1EK4S8PV"
 
 
 class ServiceStatusInTheMenu(unittest.TestCase):
@@ -63,10 +64,18 @@ class ServiceStatusInTheMenu(unittest.TestCase):
         self.assertNotIn("Service status", first)
         self.assertIn("5-hour: 10%", first)
 
+    def test_refresh_now_asks_the_status_page_again(self):
+        with FakeServer(self.plans, components={CLAUDE_API: "major_outage"}) as server:
+            self.assertIn("Service status: major outage", self.menu(server))
+            server.components = {CLAUDE_API: "operational"}
+            self.menu(server, "--force")
+            self.assertNotIn("Service status", self.menu(server))
+            self.assertEqual(len(self.status_requests(server)), 2)  # the redraw uses the cache
+
     def test_cache_only_commands_never_ask_the_status_page(self):
         with FakeServer(self.plans, components={CLAUDE_CODE: "major_outage"}) as server:
-            for flag in ("--statusline", "--json"):
-                self.menu(server, flag)
+            for args in (["--statusline"], ["--statusline", "--session"], ["--json"]):
+                self.menu(server, *args)
             self.assertEqual(server.requests, [])
 
     @unittest.skipIf(os.name == "nt", "the fake CLI is a shell script")
@@ -78,6 +87,9 @@ class ServiceStatusInTheMenu(unittest.TestCase):
         parts = {CLAUDE_CODE: "operational", CODEX_CLI: "partial_outage", CODEX_WEB: "major_outage"}
         with FakeServer(self.plans, components=parts) as server:
             lines = self.menu(server).splitlines()
+            server.components = {CODEX_API: "degraded_performance"}
+            self.menu(server, "--force")
+            self.assertIn("Service status: degraded performance", self.menu(server))
         status = [x for x in lines if x.startswith("Service status")]
         self.assertEqual(len(status), 1, lines)
         self.assertIn("partial outage", status[0])

@@ -58,7 +58,8 @@ distribution.
   read-only `agy -p /usage --output-format json`.
 - When the Claude or Codex status page reports trouble with what these tools use (the API, Claude
   Code, the Codex CLI), a line under the provider's name says so, e.g. "Service status: partial
-  outage"; click it to open the page. It is checked every 5 minutes, without any account data.
+  outage"; click it to open the page. It is checked every 5 minutes and on "Refresh now", without
+  any account data.
 - Cost: a Codex or Antigravity check spends no quota. A Claude check is a tiny 1-token request per
   account.
 - Refreshes every 3 minutes (or click "Làm mới ngay" / "Refresh now"). All accounts are read at the
