@@ -175,4 +175,4 @@ The code lives in `src/claude_usage/` (Python 3.9, standard library only):
 
 `./build.sh` flattens it into the single file `plugin/claude-usage.1m.py` (what every OS runs and
 what older versions download when they self-update) and builds the installers into `dist/`.
-Tests: `cd tests && python3 -m unittest discover -p "test_*.py"`. MIT license.
+Tests: `bash tests/run.sh` (needs Docker for the Linux part). MIT license.

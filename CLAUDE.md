@@ -30,9 +30,11 @@ Startup shortcut `Claude Code usage.lnk`. Only visible text and release asset na
   (card images, reverted 2026-12-05).
 - The SwiftBar output is pinned by `tests/golden/`. Regenerate with `UPDATE_GOLDEN=1` only for
   an intended change, and check the diff line by line first.
-- Tests: `cd tests && /usr/bin/python3 -m unittest discover -p "test_*.py"`. CI runs them on
-  macOS, Linux and Windows with Python 3.9.
-- Release: bump `VERSION` in `src/claude_usage/config.py`, `./build.sh`, run the tests, tag
+- Every check, one command: `bash tests/run.sh` (bundle, unit suite on macOS, then the suite, tray
+  and installer on Linux in Docker). It exits non-zero on a failure. Run it before a release, and
+  before a push that changes code when the machine is free. GitHub Actions is not used (owner,
+  2026-12-24). The unit suite alone: `cd tests && /usr/bin/python3 -m unittest discover -p "test_*.py"`.
+- Release: bump `VERSION` in `src/claude_usage/config.py`, `./build.sh`, run `bash tests/run.sh`, tag
   `vX.Y.Z`, publish a GitHub release with the files from `dist/`. Every install self-updates to
   it, so never tag before the tests pass.
 
@@ -44,8 +46,7 @@ Goal: the fastest result for the fewest tokens, without losing confidence in rea
 
 - Branch `main` only: no branches, no worktrees. Before writing any code, `git pull --rebase`
   on `main`. When the task is done and verified, commit (Conventional Commits) and
-  `git push origin main` without asking; the owner authorized this for this repo. Then check
-  CI with `gh run watch`.
+  `git push origin main` without asking; the owner authorized this for this repo.
 - A push to `main` does not reach users: installs self-update only from the latest release tag
   (`updater.py`). Tagging and publishing a release still waits for the owner's request.
 
@@ -58,7 +59,7 @@ Goal: the fastest result for the fewest tokens, without losing confidence in rea
 ### Models and tokens
 
 - Fable is never used (workspace rule). Set `model:` explicitly on every agent.
-- Haiku: read-only searches and file sweeps, summarising logs or CI output, listing and
+- Haiku: read-only searches and file sweeps, summarising logs or test output, listing and
   counting. Its answer must be cheap to check; escalate to Sonnet when it is wrong.
 - Sonnet: tests, clear-spec refactors, codemods, lint and dependency bumps.
 - Opus: planning, implementation, review, and every user-facing string in `i18n.py`.
@@ -97,7 +98,9 @@ A passing unit suite is not enough. Check the flows the change touches:
   accounts, read the output and `~/.cache/claude-usage/last-run.log`. Each probe spends a few
   tokens of quota, so run it once per check, not in loops.
 - Linux tray, Argos output and installer: `bash tests/docker/run.sh` (Docker).
-- Windows tray and the three-OS suite: the CI run after the push.
+- Windows tray: nothing on this Mac runs it. Before a release that touches `tray_win32.py` or
+  `installer/install.ps1`, run `cd tests && python -m unittest discover -p "test_*.py"` on a
+  Windows machine with Python 3.9, or say in the report that it was not run.
 - Self-update: `tests/test_bundle.py` runs the real v1.2.2 updater against the new bundle.
 - Browser automation (Playwright MCP, headless) only where a flow has a web page, such as a
   GitHub release page or README after a release.

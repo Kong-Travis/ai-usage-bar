@@ -503,7 +503,7 @@ class RealWin32(unittest.TestCase):
                                     translator=Translator, change_setting=lambda action: None,
                                     check_update=lambda: None)
         quitter = threading.Timer(2.0, lambda: backend.call_soon(backend.quit))
-        watchdog = threading.Timer(30.0, lambda: os._exit(3))  # a missed quit must not hang CI
+        watchdog = threading.Timer(30.0, lambda: os._exit(3))  # a missed quit must not hang the suite
         quitter.start()
         watchdog.start()
         try:

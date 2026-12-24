@@ -2,13 +2,14 @@
 # Linux checks in Docker: builds a scratch bundle and installer, then runs
 #   1. plain (Argos) mode in python:3.9-slim with fake credentials and a fake API,
 #   2. the tray backend under Xvfb + D-Bus in ubuntu:26.04 and debian:bullseye (Python 3.9),
-#   3. install-linux.sh non-interactively (tray, Argos, auto-detect, missing PyGObject).
+#   3. the unit suite in python:3.9,
+#   4. install-linux.sh non-interactively (tray, Argos, auto-detect, missing PyGObject).
 # Usage: tests/docker/run.sh [WORKDIR]   (never touches plugin/ or dist/)
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 WORK=${1:-$(mktemp -d)}
 mkdir -p "$WORK"
-chmod 755 "$WORK"  # the container user may have another uid than the host user (CI runners)
+chmod 755 "$WORK"  # the container user may have another uid than the host user
 FAILED=0
 step() { printf '\n########## %s\n' "$*"; }
 run() { "$@" || { echo "FAILED: $*"; FAILED=1; }; }
@@ -40,6 +41,12 @@ for base in ubuntu:26.04 debian:bullseye; do
   run docker run --rm --init "${MOUNTS[@]}" "$tag" \
     xvfb-run -a dbus-run-session -- bash /repo/tests/docker/tray_check.sh /work/linux-bundle.py
 done
+
+# git reads the v1.2.2 updater from its tag; /repo belongs to another user, so git must trust it.
+step "unit suite, python:3.9"
+run docker run --rm --init "${MOUNTS[@]}" -w /repo/tests -e PYTHONDONTWRITEBYTECODE=1 \
+  -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
+  python:3.9 python3 -m unittest discover -p "test_*.py"
 
 step "installer, ubuntu:26.04 with PyGObject"
 run docker run --rm --init "${MOUNTS[@]}" cub-linux-test:ubuntu-26-04 \
