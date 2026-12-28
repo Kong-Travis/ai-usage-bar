@@ -151,7 +151,8 @@ class FakeChecker:
         self.error = error
 
 
-GOOD = '#!/usr/bin/python3\nVERSION = "1.3.0"\nprint("new")\nif __name__ == "__main__":\n    pass\n'
+GOOD = ('#!/usr/bin/python3\nVERSION = "1.3.0"\nprint("new")\n\n\nif __name__ == "__main__":\n'
+        '    import sys\n    sys.exit(main())\n')
 
 
 class SelfUpdaterTest(TempCase):
@@ -218,13 +219,13 @@ class SelfUpdaterTest(TempCase):
         self.assert_untouched()
 
     def test_a_download_cut_short_is_rejected_even_when_it_compiles(self):
-        code = GOOD[:GOOD.index("if __name__")]
-        with self.assertRaises(RuntimeError):
-            self.updater("v1.3.0", HttpResponse(200, {}, code.encode())).update()
-        self.assert_untouched()
+        for end in ("if __name__", "    sys.exit"):  # both compile, and do nothing when run
+            with self.subTest(end=end), self.assertRaises(RuntimeError):
+                self.updater("v1.3.0", HttpResponse(200, {}, GOOD[:GOOD.index(end)].encode())).update()
+            self.assert_untouched()
 
     def test_syntax_error_is_rejected(self):
-        code = GOOD + "def (:\n"
+        code = GOOD.replace('print("new")', "def (:")
         with self.assertRaises(SyntaxError):
             self.updater("v1.3.0", HttpResponse(200, {}, code.encode())).update()
         self.assert_untouched()

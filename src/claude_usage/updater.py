@@ -10,7 +10,7 @@ from .usage import describe_error
 
 UPDATE_CACHE = "update"
 SHEBANG = "#!/usr/bin/python3"
-ENTRY_POINT = '\nif __name__ == "__main__":\n'  # the end of the file: a cut download lacks it
+LAST_LINE = "\n    sys.exit(main())\n"  # written by tools/bundle.py; a cut download lacks it
 
 
 def parse_version(v: str) -> Tuple[int, ...]:
@@ -98,7 +98,7 @@ class SelfUpdater:
             raise RuntimeError("download HTTP %d" % r.status)
         code = r.body.decode("utf-8")
         want = 'VERSION = "%s"' % ".".join(str(n) for n in parse_version(tag))
-        if not code.startswith(SHEBANG) or want not in code or ENTRY_POINT not in code:
+        if not code.startswith(SHEBANG) or want not in code or not code.endswith(LAST_LINE):
             raise RuntimeError("downloaded plugin failed sanity check")
         compile(code, "plugin", "exec")
         tmp = self._target + ".new"
