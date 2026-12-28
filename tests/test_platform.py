@@ -436,6 +436,24 @@ class KeychainLookupTest(ClaudeDirsTest):
         self.http.five["NEW"] = "0.3"
         self.assertEqual(self.app().menu(force=True).title, "C 11/20  M 30/20  W 42/20")
 
+    def test_an_item_without_a_login_leaves_the_one_in_the_credentials_file(self):
+        work = os.path.join(self.home, ".claude-work")
+        for service, folder in (("Claude Code-credentials", ".claude"),
+                                (keychain_service(work), ".claude-work")):
+            with self.subTest(folder=folder):
+                self.keychain.tokens = {service: None}
+                self.login(folder, "FILE")
+                self.http.five["FILE"] = "0.3"
+                for _ in range(2):  # the second one from the cache
+                    menu = self.app().menu()
+                    self.assertTrue(menu.title.endswith(" 30/20"), menu.title)
+                self.assertEqual(self.keychain.asked, [])
+                (row,) = self.app().cached_rows()
+                self.assertEqual(row.config_dir, os.path.join(self.home, folder))
+                self.write(folder + "/.credentials.json", json.dumps(
+                    {"claudeAiOauth": {"accessToken": "FILE", "expiresAt": 1000}}))
+                self.assertEqual(self.app().menu(force=True).title, "AI ?")  # left behind, expired
+
 
 class MostRoomFlowTest(ClaudeDirsTest):
     """The menu's most-room line and --best, from discovery through the cache."""
@@ -497,7 +515,8 @@ class ApiOutageFlowTest(ClaudeDirsTest):
         menu = app.menu(force=True)  # force: as if the cached numbers were too old
         texts = " / ".join(i.text for i in menu.items)
         self.assertIn("C: claude - me@x.y", texts)  # the email stays
-        return menu.title, "Lỗi: " in texts, self.http.waits[:]
+        failed = "Số liệu cũ, lần cập nhật vừa rồi bị lỗi / Lỗi: " in texts
+        return menu.title, failed, self.http.waits[:]
 
     def test_redraws_stay_quick_and_the_first_one_after_the_outage_has_the_numbers(self):
         self.write(".config/claude-usage.conf", "")
@@ -515,6 +534,9 @@ class ApiOutageFlowTest(ClaudeDirsTest):
             self.assertEqual(self.redraw(), ("C 10/20", True, [("messages", 20)]))
             for _ in range(2):
                 self.assertEqual(self.redraw(), ("C 10/20", True, [("messages", 5)]))
+            self.login(".claude", "OTHER")  # not known whose: the last numbers, marked as old
+            self.assertEqual(self.redraw(), ("C 10/20", True, [("messages", 5)]))
+            self.login(".claude", "LOGIN")
             # An API that is only slow gets the full wait again every five minutes.
             os.utime(os.path.join(cache, "claude-no-answer.json"), (time.time() - 301,) * 2)
             self.assertEqual(self.redraw(), ("C 10/20", True, [("messages", 20)]))

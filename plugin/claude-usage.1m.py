@@ -1233,6 +1233,18 @@ class KeychainAccount(LoginAccount):
                 raise
         return self._text
 
+    def oauth(self) -> dict:
+        """Claude Code keeps a login it could not write to the keychain in the credentials
+        file, so that one counts when the item holds none, e.g. only those of MCP servers."""
+        try:
+            return super().oauth()
+        except NoLogin:
+            path = os.path.join(self._config_dir, CREDENTIALS_FILE)
+            login = CredentialsFileAccount(path, self._clock, self._tr)
+            if not self._config_dir or not login.usable():
+                raise
+            return login.oauth()
+
 
 class KeychainSource:
     """Every Claude Code item in the keychain. No secret is read here, only by a probe
@@ -1256,7 +1268,7 @@ class KeychainSource:
     def accounts(self) -> List[Account]:
         services = self._keychain.services(KEYCHAIN_SERVICE)
         dirs = {KEYCHAIN_SERVICE: self._default_dir}
-        if len(services) > 1:
+        if services != [KEYCHAIN_SERVICE]:
             for d in self._config_dirs():
                 bare = d.rstrip("/\\") or d
                 for spelling in (bare, bare + os.sep):
@@ -1451,8 +1463,8 @@ class FallbackSource:
     """The fallback's accounts only when the primary source finds none (or fails).
 
     On macOS Claude Code writes .credentials.json only when it cannot write the keychain, so
-    the file is read only if the keychain has no Claude Code item; otherwise one login could
-    show twice.
+    the files are read only if the keychain has no Claude Code item; otherwise one login could
+    show twice. An item without a login reads its own folder's file (KeychainAccount.oauth).
     """
 
     def __init__(self, primary: AccountSource, fallback: AccountSource):
