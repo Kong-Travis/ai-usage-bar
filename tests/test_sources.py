@@ -16,7 +16,7 @@ from claude_usage.sources import (AccountRegistry, ConfigDirFinder, ConfTokenSou
                                   CredentialsFileAccount, CredentialsFileSource, EnvTokenSource,
                                   Keychain, KeychainAccount, KeychainSource, ShellFiles,
                                   ShellTokenSource, UserConfig, config_dir_label,
-                                  is_posix_script, is_windows_script)
+                                  is_posix_script, is_windows_script, set_conf_value)
 
 
 def keychain_account(service, keychain, clock=None):
@@ -75,6 +75,25 @@ class TempHome(unittest.TestCase):
 class UserConfigTest(TempHome):
     def load(self, text):
         return UserConfig.load(self.write(".config/claude-usage.conf", text), self.home)
+
+    @unittest.skipIf(os.name == "nt", "links and file modes are POSIX")
+    def test_a_setting_keeps_a_linked_private_conf_as_it_is(self):
+        real = self.write("dotfiles/usage.conf", "work = ~/t.txt\n", mode=0o600)
+        os.makedirs(self.path(".config"))
+        link = self.path(".config", "claude-usage.conf")
+        os.symlink(real, link)
+        set_conf_value(link, "language", "en")
+        self.assertTrue(os.path.islink(link))
+        self.assertEqual(os.stat(real).st_mode & 0o777, 0o600)
+        with open(real, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "work = ~/t.txt\nlanguage = en\n")
+        if os.geteuid() == 0:  # root reads any file
+            return
+        os.chmod(real, 0)  # unreadable: an error, not a conf with only the new line
+        self.addCleanup(os.chmod, real, 0o600)
+        with self.assertRaises(PermissionError):
+            set_conf_value(link, "language", "vi")
+        self.assertGreater(os.path.getsize(real), 20)
 
     def test_token_files_with_comments_and_tilde(self):
         cfg = self.load("# my tokens\n"

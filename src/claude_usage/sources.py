@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 from dataclasses import dataclass, replace
@@ -127,11 +128,13 @@ def set_account_hidden(path: str, home: str, label: str, hidden: bool) -> None:
 
 def set_conf_value(path: str, key: str, value: Optional[str]) -> None:
     """Set `key = value` in the conf file, replacing an existing line for key and keeping
-    every other line (comments included). value None removes the line."""
+    every other line (comments included). value None removes the line. A conf that is a link
+    (dotfiles) stays one, and a file that cannot be read is left alone (OSError)."""
+    path = os.path.realpath(path)
     try:
         with open(path, encoding="utf-8-sig", errors="ignore") as f:
             lines = f.read().splitlines()
-    except OSError:
+    except FileNotFoundError:
         lines = []
     new_line = "%s = %s" % (key, value)
     out, done = [], False
@@ -148,6 +151,8 @@ def set_conf_value(path: str, key: str, value: Optional[str]) -> None:
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write("\n".join(out) + "\n")
+    if os.path.exists(path):
+        shutil.copymode(path, tmp)
     os.replace(tmp, path)
 
 
