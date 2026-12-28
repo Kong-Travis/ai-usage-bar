@@ -148,7 +148,7 @@ class FakeChecker:
         return self.tag
 
 
-GOOD = '#!/usr/bin/python3\nVERSION = "1.3.0"\nprint("new")\n'
+GOOD = '#!/usr/bin/python3\nVERSION = "1.3.0"\nprint("new")\nif __name__ == "__main__":\n    pass\n'
 
 
 class SelfUpdaterTest(TempCase):
@@ -210,6 +210,12 @@ class SelfUpdaterTest(TempCase):
 
     def test_wrong_version_is_rejected(self):
         code = GOOD.replace("1.3.0", "1.2.9")
+        with self.assertRaises(RuntimeError):
+            self.updater("v1.3.0", HttpResponse(200, {}, code.encode())).update()
+        self.assert_untouched()
+
+    def test_a_download_cut_short_is_rejected_even_when_it_compiles(self):
+        code = GOOD[:GOOD.index("if __name__")]
         with self.assertRaises(RuntimeError):
             self.updater("v1.3.0", HttpResponse(200, {}, code.encode())).update()
         self.assert_untouched()
