@@ -1771,13 +1771,13 @@ class IdentityService:
         """"" for any other account, and when the email of the login in use is not known."""
         if not isinstance(account, ClaudeAccount) or not account.is_login:
             return ""
+        name = account.cache_key + "-email"
         try:
             token = account.token()
-        except Exception:
+            # A login with another account keeps the place (cache_key) but not the token.
+            login = hashlib.sha256(token.encode()).hexdigest()[:16]
+        except Exception:  # no usable token: the row of the failed check says why
             return ""
-        name = account.cache_key + "-email"
-        # A login with another account keeps the place (cache_key) but not the token.
-        login = hashlib.sha256(token.encode()).hexdigest()[:16]
         entry = self._cache.load(name)
         if not isinstance(entry, dict) or entry.get("login") != login:
             entry = {"email": "", "login": login}

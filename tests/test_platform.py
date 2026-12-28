@@ -571,6 +571,17 @@ class LoginSwitchFlowTest(ClaudeDirsTest):
         self.assertEqual(self.redraw(force=True), ("C 10/30", "C: claude - new@x.y"))
 
 
+class BrokenLoginFlowTest(ClaudeDirsTest):
+    def test_a_login_with_a_null_token_keeps_the_other_accounts_in_the_menu(self):
+        self.write(".config/claude-usage.conf", "work = ~/t.txt\n")
+        self.write("t.txt", tok("WORK"))
+        self.login(".claude", None)
+        http = PerTokenHttp(FakeClock(), {tok("WORK"): "0.42"})
+        menu = build(self.host(LINUX), clock=http.clock, http=http).app.menu()
+        self.assertEqual(menu.title, "C ?  W 42/20")
+        self.assertTrue(any(i.text.startswith("Lỗi: TypeError") for i in menu.items))
+
+
 class HistoryPaceFlowTest(ClaudeDirsTest):
     """The recent rate from the history reaches both the menu warning and the notification."""
 
