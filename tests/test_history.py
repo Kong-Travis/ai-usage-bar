@@ -11,6 +11,7 @@ import unittest
 from unittest import mock
 
 from claude_usage import history as history_module
+from claude_usage.app import map_parallel
 from claude_usage.domain import FIVE_HOUR, FIVE_HOUR_SECONDS, WEEK_SECONDS, WEEKLY, Usage, Window
 from claude_usage.history import UsageHistory
 
@@ -97,6 +98,25 @@ class HistoryTest(unittest.TestCase):
                 self.history.record("k%d" % i, usage(1.0, T0 + 3600))
         self.assertLessEqual(os.path.getsize(self.history.path), 4000)
         self.assertEqual(self.lines()[-1]["key"], "k99")
+
+    def test_probes_that_end_together_trim_once_and_lose_nothing(self):
+        # A trim reads the whole file; with a dozen accounts each one did, for 39 s and 900 MB.
+        self.history.record("old", usage(1.0, T0 + 3600))
+        self.clock.t = T0 + 17 * DAY
+        with mock.patch.object(history_module.os, "replace", wraps=os.replace) as replace:
+            map_parallel(lambda i: self.history.record("k%d" % i, usage(1.0, T0 + 3600)), range(12))
+        self.assertEqual(replace.call_count, 1)
+        self.assertEqual([r["key"] for r in self.lines()].count("old"), 0)
+        self.assertEqual(len(self.lines()), 12 * 2)
+
+    def test_the_daily_trim_keeps_two_weeks_even_of_a_big_file(self):
+        for day in range(18):
+            self.clock.t = T0 + day * DAY
+            if day == 17:
+                size = os.path.getsize(self.history.path)
+            with mock.patch.object(history_module, "HISTORY_MAX_BYTES", size + 500 if day == 17 else 10**6):
+                self.history.record("k1", usage(1.0, T0 + 3600))
+        self.assertGreaterEqual(self.clock.t - self.lines()[0]["t"], 14 * DAY)
 
     def test_concurrent_processes_never_mix_lines(self):
         src = os.path.dirname(os.path.dirname(history_module.__file__))

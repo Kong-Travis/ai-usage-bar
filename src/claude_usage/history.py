@@ -46,6 +46,7 @@ class UsageHistory:
         self.path = os.path.join(directory, HISTORY_FILE)
         self._clock = clock
         self._series: Optional[Series] = None
+        self._writing = threading.Lock()
 
     def record(self, key: str, usage: Usage) -> None:
         """Append one line per limit of a fresh probe (cache_key key)."""
@@ -56,8 +57,9 @@ class UsageHistory:
         self._series = None  # read again with this probe in it
         try:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
-            history_append(self.path, lines)
-            self._trim(now)
+            with self._writing:  # one trim for all the probes that end together, not one each
+                history_append(self.path, lines)
+                self._trim(now)
         except OSError:
             pass
 
@@ -115,17 +117,21 @@ class UsageHistory:
         old = not first or first[0]["t"] < now - HISTORY_TRIM_AFTER_SECONDS
         if not old and size <= HISTORY_MAX_BYTES:
             return
-        with open(self.path, "rb") as f:
-            kept = [r for r in parse_history_lines(f.read())
+        with open(self.path, "rb") as f:  # line by line: the file may be HISTORY_MAX_BYTES long
+            kept = [line for line in f for r in parse_history_lines(line)
                     if now - HISTORY_KEEP_SECONDS <= r["t"] <= now + SAME_PERIOD_SECONDS]
-        text = "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in kept)
-        while len(text) > HISTORY_MAX_BYTES // 2:  # still too big: keep the newer half
-            text = text[text.find("\n", len(text) // 2) + 1:]
-        # Probes record from parallel threads, so the name is per thread, not only per process.
+        if size > HISTORY_MAX_BYTES:  # keep the newest lines, up to half of it
+            room = HISTORY_MAX_BYTES // 2
+            for i in range(len(kept) - 1, -1, -1):
+                room -= len(kept[i])
+                if room < 0:
+                    kept = kept[i + 1:]
+                    break
+        # Per thread too: the tray builds a new UsageHistory for each redraw and refresh.
         tmp = "%s.%d.%d.tmp" % (self.path, os.getpid(), threading.get_ident())
         try:
-            with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-                f.write(text)
+            with open(tmp, "wb") as f:
+                f.writelines(kept)
             os.replace(tmp, self.path)
         except OSError:
             try:
