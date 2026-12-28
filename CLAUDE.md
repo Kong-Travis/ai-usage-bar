@@ -119,6 +119,7 @@ already has each of them, so none was added again. The gap was how far the numbe
 | A limit whose reset has passed shows `?` until it is read again, and is read again at once | The old percentage was shown as if it were current |
 | The status line uses the `rate_limits` that Claude Code sends on stdin | They are fresher than the cache and cost no probe (https://code.claude.com/docs/en/statusline, read 2026-12-28) |
 | A setting change keeps a linked or private config file as it is | It replaced the link with a plain file and dropped the file mode |
+| A keychain secret and the email of a login are read only by a check; the email is saved with the numbers | A locked keychain held every redraw and status line. After a login switch both change together, with the next check (3 minutes at most) or Refresh now |
 | After a Claude probe got no answer in 20 s, the next ones wait 5 s; a full wait again every 5 minutes | Every redraw waited 20 s while the API hung. Each redraw still asks, so the first one after the outage has the numbers |
 
 Not checked on that day: a real SwiftBar menu, real accounts, the Docker (Linux) part and Windows.
