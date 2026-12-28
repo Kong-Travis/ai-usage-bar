@@ -16,7 +16,7 @@ from .config import CRIT_PCT, KEYCHAIN_SERVICE, WARN_PCT
 from .domain import (AGY, CODEX, Account, AccountSource, ClaudeAccount, ClaudeSession, Clock,
                      LoginExpired, TokenAccount)
 from .i18n import Translator, normalize_language
-from .scan import ShellScanner, expand_path, read_token_file, token_in_text
+from .scan import ShellScanner, expand_path, read_text, read_token_file, token_in_text
 
 POSIX_RC_FILES = (".zshrc", ".zprofile", ".zshenv", ".bashrc", ".bash_profile", ".profile")
 WINDOWS_RC_FILES = POSIX_RC_FILES + tuple(
@@ -60,8 +60,7 @@ class UserConfig:
     @classmethod
     def load(cls, path: str, home: str) -> UserConfig:
         try:
-            with open(path, encoding="utf-8-sig", errors="ignore") as f:
-                lines = f.read().splitlines()
+            lines = read_text(path).splitlines()
         except OSError:
             return cls()
         token_files: List[Tuple[str, str]] = []
@@ -132,8 +131,7 @@ def set_conf_value(path: str, key: str, value: Optional[str]) -> None:
     (dotfiles) stays one, and a file that cannot be read is left alone (OSError)."""
     path = os.path.realpath(path)
     try:
-        with open(path, encoding="utf-8-sig", errors="ignore") as f:
-            lines = f.read().splitlines()
+        lines = read_text(path).splitlines()
     except FileNotFoundError:
         lines = []
     new_line = "%s = %s" % (key, value)

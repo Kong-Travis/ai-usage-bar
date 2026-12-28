@@ -1005,8 +1005,7 @@ class UserConfig:
     @classmethod
     def load(cls, path: str, home: str) -> UserConfig:
         try:
-            with open(path, encoding="utf-8-sig", errors="ignore") as f:
-                lines = f.read().splitlines()
+            lines = read_text(path).splitlines()
         except OSError:
             return cls()
         token_files: List[Tuple[str, str]] = []
@@ -1077,8 +1076,7 @@ def set_conf_value(path: str, key: str, value: Optional[str]) -> None:
     (dotfiles) stays one, and a file that cannot be read is left alone (OSError)."""
     path = os.path.realpath(path)
     try:
-        with open(path, encoding="utf-8-sig", errors="ignore") as f:
-            lines = f.read().splitlines()
+        lines = read_text(path).splitlines()
     except FileNotFoundError:
         lines = []
     new_line = "%s = %s" % (key, value)

@@ -459,6 +459,14 @@ class ReviewRegressions(unittest.TestCase):
         conf = UserConfig.load(p, self.dir)
         self.assertEqual((conf.show_logins, conf.language, conf.token_files), (False, "en", ()))
 
+    def test_conf_written_by_powershell_51_is_read_and_can_be_changed(self):
+        p = self.path("c.conf", "keychain = off\r\nlanguage = en\r\n".encode("utf-16"))
+        conf = UserConfig.load(p, self.dir)
+        self.assertEqual((conf.show_logins, conf.language, conf.token_files), (False, "en", ()))
+        set_conf_value(p, "compact", "on")
+        with open(p, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "keychain = off\nlanguage = en\ncompact = on\n")
+
     def test_a_cache_that_cannot_be_written_does_not_raise(self):
         from claude_usage.infra import JsonCache
         blocker = self.path("not-a-dir", b"")
