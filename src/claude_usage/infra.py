@@ -89,8 +89,10 @@ class JsonCache:
             return False
 
     def age(self, name: str) -> float:
+        """Seconds between the document's date and now. A date in the future (the clock was set
+        back) is as far off as one in the past, not fresh until the clock catches up."""
         try:
-            return self._clock.now() - os.path.getmtime(self.path(name))
+            return abs(self._clock.now() - os.path.getmtime(self.path(name)))
         except OSError:
             return float("inf")
 

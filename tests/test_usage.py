@@ -253,6 +253,12 @@ class UsageServiceTest(CacheCase):
         self.clock.advance(200)
         self.assertEqual(svc.usage(self.account), (USAGE_B, None))
 
+    def test_a_cache_dated_in_the_future_is_not_fresh(self):
+        svc = self.service(USAGE_A, USAGE_B)
+        svc.usage(self.account)
+        self.clock.advance(-7 * 3600)  # the clock was set back
+        self.assertEqual(svc.usage(self.account), (USAGE_B, None))
+
     def test_an_unreadable_cache_entry_is_a_miss_not_a_crash(self):
         # A cache written by another version (e.g. a newer "5h": null read by an older one) must
         # not take the whole menu down: a fresh entry re-probes, a fallback entry is dropped.
