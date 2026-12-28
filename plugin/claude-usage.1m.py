@@ -148,12 +148,22 @@ class LoginExpired(Exception):
     """A browser login whose access token has expired; only Claude Code can renew it."""
 
 
+class NoLogin(Exception):
+    """Stored credentials that hold no Claude login at all, e.g. only those of MCP servers."""
+
+
+# What an account whose credentials turn out to be NoLogin is read as: it gets no row.
+NO_LOGIN = Usage(())
+
+
 class Account(ABC):
     """One identity of one provider whose limits can be read."""
 
     provider = CLAUDE
     #: True for a Claude browser login (it has a profile email), False otherwise.
     is_login = False
+    #: What the menu shows after the label when the usage names no email.
+    detail = ""
 
     def __init__(self, label: str):
         self.label = label
@@ -190,6 +200,7 @@ class ClaudeAccount(Account):
 
 class TokenAccount(ClaudeAccount):
     """A `claude setup-token` token found in a shell file, the environment or the conf file."""
+    detail = "token"
 
     def __init__(self, label: str, token: str):
         super().__init__(label)
@@ -1126,7 +1137,11 @@ class LoginAccount(ClaudeAccount):
         """The JSON text. May raise."""
 
     def oauth(self) -> dict:
-        return json.loads(self.credentials())["claudeAiOauth"]
+        stored = json.loads(self.credentials())
+        oauth = stored.get("claudeAiOauth") if isinstance(stored, dict) else None
+        if not isinstance(oauth, dict):
+            raise NoLogin("no Claude login")
+        return oauth
 
     def expired(self) -> bool:
         """True when the access token is past its expiresAt (ms). No expiry: never expires."""
@@ -1135,10 +1150,10 @@ class LoginAccount(ClaudeAccount):
 
     def usable(self) -> Optional[bool]:
         """False when the login has expired or cannot be read (its row says why), None when
-        the credentials hold no Claude login at all, e.g. only those of MCP servers."""
+        there is none (NoLogin)."""
         try:
             return not self.expired()
-        except (KeyError, AttributeError):
+        except NoLogin:
             return None
         except Exception:
             return False
@@ -1188,6 +1203,7 @@ class KeychainAccount(LoginAccount):
         self.service = service
         self._keychain = keychain
         self._text: Optional[str] = None
+        self._error: Optional[Exception] = None
         self._config_dir = config_dir
 
     @property
@@ -1202,15 +1218,24 @@ class KeychainAccount(LoginAccount):
         return not session.token and self.service == keychain_service(session.config_dir)
 
     def credentials(self) -> str:
-        """Read once: each lookup starts a process."""
+        """Looked up once, also when that fails: each lookup starts a process, and one that a
+        locked keychain keeps waiting takes 10 s."""
+        if self._error:
+            raise self._error
         if self._text is None:
-            self._text = self._keychain.password(self.service)
+            try:
+                self._text = self._keychain.password(self.service)
+            except Exception as e:
+                self._error = e
+                raise
         return self._text
 
 
 class KeychainSource:
-    """Every Claude Code login in the keychain; an item without one is skipped. Unlike the credentials-file fallback, an
-    expired one is kept: the keychain is the real store, so the row shows how to renew it.
+    """Every Claude Code item in the keychain. No secret is read here, only by a probe
+    (KeychainAccount.token), so what needs the cache alone never waits for the keychain. Unlike
+    the credentials-file fallback, an expired login is kept: the keychain is the real store, so
+    the row shows how to renew it.
 
     default_dir: the folder Claude Code uses without CLAUDE_CONFIG_DIR (~/.claude), the home
     of the unsuffixed item. config_dirs: candidate folders; a suffixed item belongs to the one
@@ -1233,9 +1258,8 @@ class KeychainSource:
                 bare = d.rstrip("/\\") or d
                 for spelling in (bare, bare + os.sep):
                     dirs.setdefault(keychain_service(spelling), spelling)
-        found = [KeychainAccount(s, self._keychain, self._clock, self._tr, dirs.get(s, ""))
-                 for s in services]
-        return [acc for acc in found if acc.usable() is not None]
+        return [KeychainAccount(s, self._keychain, self._clock, self._tr, dirs.get(s, ""))
+                for s in services]
 
 
 # ---------- credentials files (Linux, Windows, macOS fallback) ----------
@@ -1424,7 +1448,8 @@ class FallbackSource:
     """The fallback's accounts only when the primary source finds none (or fails).
 
     On macOS Claude Code writes .credentials.json only when it cannot write the keychain, so
-    the file is read only if the keychain has no login; otherwise one login could show twice.
+    the file is read only if the keychain has no Claude Code item; otherwise one login could
+    show twice.
     """
 
     def __init__(self, primary: AccountSource, fallback: AccountSource):
@@ -1473,7 +1498,7 @@ import json
 import re
 import socket
 from dataclasses import replace
-from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Callable, List, Mapping, Optional, Sequence, Tuple
 
 
 OAUTH_BETA = "oauth-2025-04-20"
@@ -1576,7 +1601,10 @@ class UsageProbe:
 
     def read(self, account: Account) -> Usage:
         assert isinstance(account, ClaudeAccount)
-        token = account.token()
+        try:
+            token = account.token()
+        except NoLogin:
+            return NO_LOGIN
         short = bool(self._cache.fresh(PROBE_NO_ANSWER, PROBE_FULL_WAIT_EVERY))
         try:
             usage = self.probe(token, PROBE_SHORT_WAIT if short else PROBE_WAIT)
@@ -1670,14 +1698,18 @@ def cached_usage(d: object) -> Optional[Usage]:
 class UsageService:
     """Usage of an account, read by its provider's reader at most every max_age seconds. On
     failure it falls back to the last good result and reports the error alongside. Every
-    fresh read is also recorded (history: UsageHistory.record); cached reads are not."""
+    fresh read is also recorded (history: UsageHistory.record); cached reads are not.
+    email: whose account it is, for a provider whose reader does not tell. It is saved with
+    the usage, so the numbers never stand under the email of another login."""
 
     def __init__(self, readers: Mapping[str, UsageReader], cache: JsonCache, max_age: float,
-                 history: Callable[[str, Usage], None] = lambda key, usage: None):
+                 history: Callable[[str, Usage], None] = lambda key, usage: None,
+                 email: Callable[[Account], str] = lambda account: ""):
         self._readers = readers
         self._cache = cache
         self._max_age = max_age
         self._history = history
+        self._email = email
 
     def usage(self, account: Account, force: bool = False) -> Tuple[Optional[Usage], Optional[str]]:
         key = account.cache_key
@@ -1691,6 +1723,8 @@ class UsageService:
         except Exception as e:
             return cached_usage(self._cache.load(key)), describe_error(e)
         self._history(key, usage)
+        if not usage.email:
+            usage = replace(usage, email=self._email(account))
         if usage.partial:
             usage = self._with_last_model_windows(key, usage)
         self._cache.save(key, usage.to_dict())
@@ -1709,40 +1743,33 @@ class UsageService:
 
 
 class IdentityService:
-    """The text shown after a Claude account's label: its email for a login, "token" for a
-    setup-token. Other providers report their email with their usage."""
+    """The email of a Claude browser login, asked for at most every max_age seconds."""
 
     def __init__(self, profile: ProfileClient, cache: JsonCache, max_age: float):
         self._profile = profile
         self._cache = cache
         self._max_age = max_age
 
-    def detail(self, account: Account) -> str:
-        known = self.cached_detail(account)
+    def email(self, account: Account) -> str:
+        """"" for any other account, and when the email of the login in use is not known."""
         if not isinstance(account, ClaudeAccount) or not account.is_login:
-            return known
+            return ""
         name = account.cache_key + "-email"
+        known = ""
         try:
             token = account.token()
             # A login with another account keeps the place (cache_key) but not the token.
             login = hashlib.sha256(token.encode()).hexdigest()[:16]
-            if (known and self._cache.age(name) < self._max_age
-                    and self._cache.load(name).get("login") == login):
+            cached = self._cache.load(name)
+            if isinstance(cached, dict) and cached.get("login") == login:
+                known = str(cached.get("email") or "")
+            if known and self._cache.age(name) < self._max_age:
                 return known
             email = self._profile.email(token)
         except Exception:
             return known
         self._cache.save(name, {"email": email, "login": login})
         return email
-
-    def cached_detail(self, account: Account) -> str:
-        """detail() from the cache alone, however old: never asks the API or reads a token."""
-        if not isinstance(account, ClaudeAccount):
-            return ""
-        if not account.is_login:
-            return "token"
-        cached: Optional[Dict[str, str]] = self._cache.load(account.cache_key + "-email")
-        return cached.get("email", "") if isinstance(cached, dict) else ""
 
 
 # ---------- claude_usage/updater.py ----------
@@ -2382,7 +2409,7 @@ class RunLog:
 
 
 class UsageApp:
-    def __init__(self, registry: AccountRegistry, usage: UsageService, identity: IdentityService,
+    def __init__(self, registry: AccountRegistry, usage: UsageService,
                  releases: ReleaseChecker, presenter: Presenter, run_log: RunLog, version: str,
                  mapper: Callable[[Callable, Iterable], List] = map_parallel,
                  alerts: Callable[[Sequence[AccountRow]], None] = lambda rows: None,
@@ -2394,7 +2421,6 @@ class UsageApp:
         self._trouble = trouble
         self._registry = registry
         self._usage = usage
-        self._identity = identity
         self._releases = releases
         self._presenter = presenter
         self._run_log = run_log
@@ -2402,11 +2428,11 @@ class UsageApp:
 
     def rows(self, force: bool = False) -> List[AccountRow]:
         return self._rows(self._registry.accounts(),
-                          lambda acc: self._usage.usage(acc, force=force), self._identity.detail)
+                          lambda acc: self._usage.usage(acc, force=force))
 
     def cached_rows(self) -> List[AccountRow]:
-        """The rows from the cache alone, however old: no probe, no profile lookup, no cache
-        write, so nothing spends quota (--statusline, --json)."""
+        """The rows from the cache alone, however old: no probe, no profile or keychain lookup,
+        no cache write, so nothing spends quota or waits (--statusline, --json)."""
         return self._cached_rows(self._registry.accounts())
 
     def statusline(self, session: ClaudeSession, live: Sequence[Window] = ()) -> str:
@@ -2425,9 +2451,10 @@ class UsageApp:
         """The cached rows with the session's own limits in its account's row, and that row."""
         accounts = self._registry.accounts()
         rows = self._cached_rows(accounts)
-        for i, acc in enumerate(accounts):
-            if acc.serves(session):
-                rows[i] = replace(rows[i], usage=with_session_windows(rows[i].usage, live))
+        key = next((acc.cache_key for acc in accounts if acc.serves(session)), None)
+        for i, row in enumerate(rows):
+            if row.key == key:
+                rows[i] = replace(row, usage=with_session_windows(row.usage, live))
                 return rows, rows[i]
         return rows, None
 
@@ -2440,24 +2467,17 @@ class UsageApp:
         return self._presenter.most_room(self.cached_rows())
 
     def _cached_rows(self, accounts: List[Account]) -> List[AccountRow]:
-        return self._rows(accounts, lambda acc: (self._usage.cached(acc), None),
-                          self._identity.cached_detail)
+        return self._rows(accounts, lambda acc: (self._usage.cached(acc), None))
 
     def _rows(self, accounts: List[Account],
               usage_of: Callable[[Account], Tuple[Optional[Usage], Optional[str]]],
-              detail_of: Callable[[Account], str]) -> List[AccountRow]:
-        def read(acc):
-            usage, error = usage_of(acc)
-            # A provider that reports the email with the usage needs no profile lookup, and an
-            # API that just failed is not asked (and waited for) a second time.
-            detail = usage.email if usage and usage.email else (
-                self._identity.cached_detail if error else detail_of)(acc)
-            return usage, error, detail
-
+              ) -> List[AccountRow]:
         taken: set = set()
-        return [AccountRow(short_name(acc.label, taken, acc.provider), acc.label, detail, usage,
+        return [AccountRow(short_name(acc.label, taken, acc.provider), acc.label,
+                           usage.email if usage and usage.email else acc.detail, usage,
                            error, acc.provider, acc.config_dir, acc.cache_key)
-                for acc, (usage, error, detail) in zip(accounts, self._map(read, accounts))]
+                for acc, (usage, error) in zip(accounts, self._map(usage_of, accounts))
+                if error or usage != NO_LOGIN]
 
     def menu(self, force: bool = False) -> Menu:
         tag = self._releases.latest()
@@ -3311,8 +3331,9 @@ def build(host: Host, clock: Clock = None, http: HttpClient = None,
         CODEX: StatusPage(CODEX_STATUS_URL, endpoints.codex_status, CODEX_STATUS_COMPONENTS)})
     app = UsageApp(
         registry=AccountRegistry(sources),
-        usage=UsageService(readers, cache, PROBE_EVERY, history=history.record),
-        identity=IdentityService(ProfileClient(http, endpoints.api), cache, EMAIL_EVERY),
+        usage=UsageService(readers, cache, PROBE_EVERY, history=history.record,
+                           email=IdentityService(ProfileClient(http, endpoints.api), cache,
+                                                 EMAIL_EVERY).email),
         releases=releases,
         presenter=presenter,
         run_log=RunLog(host.cache_dir, clock, VERSION),

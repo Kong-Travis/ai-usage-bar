@@ -9,10 +9,11 @@ from dataclasses import replace
 from functools import partial
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple, TypeVar
 
-from .domain import Account, AccountRow, ClaudeSession, Clock, ServiceTrouble, Usage, Window
+from .domain import (NO_LOGIN, Account, AccountRow, ClaudeSession, Clock, ServiceTrouble, Usage,
+                     Window)
 from .sources import AccountRegistry
 from .updater import ReleaseChecker, is_newer
-from .usage import IdentityService, UsageService, with_session_windows
+from .usage import UsageService, with_session_windows
 from .view import Menu, Presenter, short_name
 
 
@@ -52,7 +53,7 @@ class RunLog:
 
 
 class UsageApp:
-    def __init__(self, registry: AccountRegistry, usage: UsageService, identity: IdentityService,
+    def __init__(self, registry: AccountRegistry, usage: UsageService,
                  releases: ReleaseChecker, presenter: Presenter, run_log: RunLog, version: str,
                  mapper: Callable[[Callable, Iterable], List] = map_parallel,
                  alerts: Callable[[Sequence[AccountRow]], None] = lambda rows: None,
@@ -64,7 +65,6 @@ class UsageApp:
         self._trouble = trouble
         self._registry = registry
         self._usage = usage
-        self._identity = identity
         self._releases = releases
         self._presenter = presenter
         self._run_log = run_log
@@ -72,11 +72,11 @@ class UsageApp:
 
     def rows(self, force: bool = False) -> List[AccountRow]:
         return self._rows(self._registry.accounts(),
-                          lambda acc: self._usage.usage(acc, force=force), self._identity.detail)
+                          lambda acc: self._usage.usage(acc, force=force))
 
     def cached_rows(self) -> List[AccountRow]:
-        """The rows from the cache alone, however old: no probe, no profile lookup, no cache
-        write, so nothing spends quota (--statusline, --json)."""
+        """The rows from the cache alone, however old: no probe, no profile or keychain lookup,
+        no cache write, so nothing spends quota or waits (--statusline, --json)."""
         return self._cached_rows(self._registry.accounts())
 
     def statusline(self, session: ClaudeSession, live: Sequence[Window] = ()) -> str:
@@ -95,9 +95,10 @@ class UsageApp:
         """The cached rows with the session's own limits in its account's row, and that row."""
         accounts = self._registry.accounts()
         rows = self._cached_rows(accounts)
-        for i, acc in enumerate(accounts):
-            if acc.serves(session):
-                rows[i] = replace(rows[i], usage=with_session_windows(rows[i].usage, live))
+        key = next((acc.cache_key for acc in accounts if acc.serves(session)), None)
+        for i, row in enumerate(rows):
+            if row.key == key:
+                rows[i] = replace(row, usage=with_session_windows(row.usage, live))
                 return rows, rows[i]
         return rows, None
 
@@ -110,24 +111,17 @@ class UsageApp:
         return self._presenter.most_room(self.cached_rows())
 
     def _cached_rows(self, accounts: List[Account]) -> List[AccountRow]:
-        return self._rows(accounts, lambda acc: (self._usage.cached(acc), None),
-                          self._identity.cached_detail)
+        return self._rows(accounts, lambda acc: (self._usage.cached(acc), None))
 
     def _rows(self, accounts: List[Account],
               usage_of: Callable[[Account], Tuple[Optional[Usage], Optional[str]]],
-              detail_of: Callable[[Account], str]) -> List[AccountRow]:
-        def read(acc):
-            usage, error = usage_of(acc)
-            # A provider that reports the email with the usage needs no profile lookup, and an
-            # API that just failed is not asked (and waited for) a second time.
-            detail = usage.email if usage and usage.email else (
-                self._identity.cached_detail if error else detail_of)(acc)
-            return usage, error, detail
-
+              ) -> List[AccountRow]:
         taken: set = set()
-        return [AccountRow(short_name(acc.label, taken, acc.provider), acc.label, detail, usage,
+        return [AccountRow(short_name(acc.label, taken, acc.provider), acc.label,
+                           usage.email if usage and usage.email else acc.detail, usage,
                            error, acc.provider, acc.config_dir, acc.cache_key)
-                for acc, (usage, error, detail) in zip(accounts, self._map(read, accounts))]
+                for acc, (usage, error) in zip(accounts, self._map(usage_of, accounts))
+                if error or usage != NO_LOGIN]
 
     def menu(self, force: bool = False) -> Menu:
         tag = self._releases.latest()

@@ -147,8 +147,9 @@ def build(host: Host, clock: Clock = None, http: HttpClient = None,
         CODEX: StatusPage(CODEX_STATUS_URL, endpoints.codex_status, CODEX_STATUS_COMPONENTS)})
     app = UsageApp(
         registry=AccountRegistry(sources),
-        usage=UsageService(readers, cache, PROBE_EVERY, history=history.record),
-        identity=IdentityService(ProfileClient(http, endpoints.api), cache, EMAIL_EVERY),
+        usage=UsageService(readers, cache, PROBE_EVERY, history=history.record,
+                           email=IdentityService(ProfileClient(http, endpoints.api), cache,
+                                                 EMAIL_EVERY).email),
         releases=releases,
         presenter=presenter,
         run_log=RunLog(host.cache_dir, clock, VERSION),

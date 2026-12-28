@@ -15,7 +15,7 @@ from typing import Callable, Iterable, List, Optional, Sequence, Tuple
 
 from .config import CRIT_PCT, KEYCHAIN_SERVICE, WARN_PCT
 from .domain import (AGY, CODEX, Account, AccountSource, ClaudeAccount, ClaudeSession, Clock,
-                     LoginExpired, TokenAccount)
+                     LoginExpired, NoLogin, TokenAccount)
 from .i18n import Translator, normalize_language
 from .scan import ShellScanner, expand_path, read_text, read_token_file, token_in_text
 
@@ -171,7 +171,11 @@ class LoginAccount(ClaudeAccount):
         """The JSON text. May raise."""
 
     def oauth(self) -> dict:
-        return json.loads(self.credentials())["claudeAiOauth"]
+        stored = json.loads(self.credentials())
+        oauth = stored.get("claudeAiOauth") if isinstance(stored, dict) else None
+        if not isinstance(oauth, dict):
+            raise NoLogin("no Claude login")
+        return oauth
 
     def expired(self) -> bool:
         """True when the access token is past its expiresAt (ms). No expiry: never expires."""
@@ -180,10 +184,10 @@ class LoginAccount(ClaudeAccount):
 
     def usable(self) -> Optional[bool]:
         """False when the login has expired or cannot be read (its row says why), None when
-        the credentials hold no Claude login at all, e.g. only those of MCP servers."""
+        there is none (NoLogin)."""
         try:
             return not self.expired()
-        except (KeyError, AttributeError):
+        except NoLogin:
             return None
         except Exception:
             return False
@@ -233,6 +237,7 @@ class KeychainAccount(LoginAccount):
         self.service = service
         self._keychain = keychain
         self._text: Optional[str] = None
+        self._error: Optional[Exception] = None
         self._config_dir = config_dir
 
     @property
@@ -247,15 +252,24 @@ class KeychainAccount(LoginAccount):
         return not session.token and self.service == keychain_service(session.config_dir)
 
     def credentials(self) -> str:
-        """Read once: each lookup starts a process."""
+        """Looked up once, also when that fails: each lookup starts a process, and one that a
+        locked keychain keeps waiting takes 10 s."""
+        if self._error:
+            raise self._error
         if self._text is None:
-            self._text = self._keychain.password(self.service)
+            try:
+                self._text = self._keychain.password(self.service)
+            except Exception as e:
+                self._error = e
+                raise
         return self._text
 
 
 class KeychainSource:
-    """Every Claude Code login in the keychain; an item without one is skipped. Unlike the credentials-file fallback, an
-    expired one is kept: the keychain is the real store, so the row shows how to renew it.
+    """Every Claude Code item in the keychain. No secret is read here, only by a probe
+    (KeychainAccount.token), so what needs the cache alone never waits for the keychain. Unlike
+    the credentials-file fallback, an expired login is kept: the keychain is the real store, so
+    the row shows how to renew it.
 
     default_dir: the folder Claude Code uses without CLAUDE_CONFIG_DIR (~/.claude), the home
     of the unsuffixed item. config_dirs: candidate folders; a suffixed item belongs to the one
@@ -278,9 +292,8 @@ class KeychainSource:
                 bare = d.rstrip("/\\") or d
                 for spelling in (bare, bare + os.sep):
                     dirs.setdefault(keychain_service(spelling), spelling)
-        found = [KeychainAccount(s, self._keychain, self._clock, self._tr, dirs.get(s, ""))
-                 for s in services]
-        return [acc for acc in found if acc.usable() is not None]
+        return [KeychainAccount(s, self._keychain, self._clock, self._tr, dirs.get(s, ""))
+                for s in services]
 
 
 # ---------- credentials files (Linux, Windows, macOS fallback) ----------
@@ -469,7 +482,8 @@ class FallbackSource:
     """The fallback's accounts only when the primary source finds none (or fails).
 
     On macOS Claude Code writes .credentials.json only when it cannot write the keychain, so
-    the file is read only if the keychain has no login; otherwise one login could show twice.
+    the file is read only if the keychain has no Claude Code item; otherwise one login could
+    show twice.
     """
 
     def __init__(self, primary: AccountSource, fallback: AccountSource):

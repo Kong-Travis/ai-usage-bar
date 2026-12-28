@@ -130,12 +130,22 @@ class LoginExpired(Exception):
     """A browser login whose access token has expired; only Claude Code can renew it."""
 
 
+class NoLogin(Exception):
+    """Stored credentials that hold no Claude login at all, e.g. only those of MCP servers."""
+
+
+# What an account whose credentials turn out to be NoLogin is read as: it gets no row.
+NO_LOGIN = Usage(())
+
+
 class Account(ABC):
     """One identity of one provider whose limits can be read."""
 
     provider = CLAUDE
     #: True for a Claude browser login (it has a profile email), False otherwise.
     is_login = False
+    #: What the menu shows after the label when the usage names no email.
+    detail = ""
 
     def __init__(self, label: str):
         self.label = label
@@ -172,6 +182,7 @@ class ClaudeAccount(Account):
 
 class TokenAccount(ClaudeAccount):
     """A `claude setup-token` token found in a shell file, the environment or the conf file."""
+    detail = "token"
 
     def __init__(self, label: str, token: str):
         super().__init__(label)

@@ -9,9 +9,9 @@ import time
 import unittest
 
 from claude_usage.app import RunLog, UsageApp, map_parallel
-from claude_usage.domain import AccountRow, TokenAccount, Usage
+from claude_usage.domain import AccountRow, ClaudeAccount, TokenAccount, Usage
 from claude_usage.infra import JsonCache
-from claude_usage.usage import IdentityService, UsageService
+from claude_usage.usage import UsageService
 from fakes import claude_usage
 
 NOW = 1_700_000_000
@@ -87,13 +87,6 @@ class FakeUsageService:
         return self.results.get(account.label, (None, "no data"))
 
 
-class FakeIdentity:
-    def detail(self, account):
-        return "token" if not account.is_login else "login@x"
-
-    cached_detail = detail
-
-
 class FakeReleases:
     def __init__(self, tag):
         self.tag = tag
@@ -134,7 +127,7 @@ class UsageAppTest(unittest.TestCase):
         self.presenter = FakePresenter()
         self.run_log = RunLog(os.path.join(self.dir, "cache"), FakeClock(), version)
         self.releases = FakeReleases(tag)
-        return UsageApp(FakeRegistry(accounts), self.usage, FakeIdentity(), self.releases,
+        return UsageApp(FakeRegistry(accounts), self.usage, self.releases,
                         self.presenter, self.run_log, version, mapper=map_parallel)
 
     def test_rows_keep_account_order_with_short_names_and_details(self):
@@ -217,8 +210,12 @@ class CachedRowsTest(unittest.TestCase):
     """--statusline and --json: the cache alone, never a reader (Claude probe, codex, agy)."""
 
     def test_stale_cache_is_used_as_is_and_nothing_is_read(self):
-        class Login(TokenAccount):
+        class Login(ClaudeAccount):
             is_login = True
+            identity = "L"
+
+            def token(self):
+                raise AssertionError("cache-only rows read a token")
 
         class Raises:
             def __getattr__(self, name):
@@ -227,14 +224,13 @@ class CachedRowsTest(unittest.TestCase):
         tmp = tempfile.mkdtemp(prefix="cub-cached-")
         self.addCleanup(shutil.rmtree, tmp, True)
         cache = JsonCache(tmp, FakeClock())
-        work, login = TokenAccount("claude-work", "sk-ant-oat01-W"), Login("claude", "L")
+        work, login = TokenAccount("claude-work", "sk-ant-oat01-W"), Login("claude")
         cache.save(work.cache_key, USAGE.to_dict())
         old = NOW - 7 * 86400
         os.utime(cache.path(work.cache_key), (old, old))
         app = UsageApp(FakeRegistry([work, login]),
-                       UsageService({"claude": Raises()}, cache, max_age=60),
-                       IdentityService(Raises(), cache, max_age=60), Raises(), Raises(),
-                       Raises(), "1.2.2", alerts=Raises())
+                       UsageService({"claude": Raises()}, cache, max_age=60, email=Raises()),
+                       Raises(), Raises(), Raises(), "1.2.2", alerts=Raises())
         rows = app.cached_rows()
         self.assertEqual([(r.label, r.usage, r.error, r.detail) for r in rows],
                          [("claude-work", USAGE, None, "token"), ("claude", None, None, "")])

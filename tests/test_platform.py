@@ -4,6 +4,7 @@ import srcpath  # noqa: F401  (must come first)
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -316,16 +317,23 @@ class PerTokenHttp(FakeHttp):
 
 
 class FakeKeychain:
-    """The macOS keychain with a login per service name, never the real one."""
+    """The macOS keychain with a login per service name, never the real one. A token of None:
+    the item holds only the login of an MCP server. asked: every secret looked up."""
 
     def __init__(self, tokens_by_service):
         self.tokens = tokens_by_service
+        self.asked = []
+        self.answering = True
 
     def services(self, prefix):
         return sorted(s for s in self.tokens if s.startswith(prefix))
 
     def password(self, service):
-        return json.dumps({"claudeAiOauth": {"accessToken": self.tokens[service]}})
+        self.asked.append(service)
+        if not self.answering:  # e.g. an unlock dialog nobody clicks
+            raise subprocess.TimeoutExpired("security", 10)
+        token = self.tokens[service]
+        return json.dumps({"claudeAiOauth": {"accessToken": token}} if token else {"mcpOAuth": {}})
 
 
 class ClaudeDirsTest(TempHome):
@@ -384,6 +392,49 @@ class SessionStatuslineTest(ClaudeDirsTest):
         self.assertEqual(work, "1 42/20  5 giờ: 42%  (reset sau 1 giờ)")
         self.assertEqual(default, "C 11/20  Tuần: 20%  (reset sau 1 ngày)")
         self.assertEqual(other, "C 11/20  1 42/20")
+
+
+class KeychainLookupTest(ClaudeDirsTest):
+    """Each secret is a process that can wait 10 s for a locked keychain, so only a probe asks
+    for one: not a redraw from the cache, the status line or --json."""
+
+    def setUp(self):
+        super().setUp()
+        self.write(".config/claude-usage.conf", "")
+        self.keychain = FakeKeychain({"Claude Code-credentials": "DEFAULT",
+                                      "Claude Code-credentials-mcp": None,
+                                      "Claude Code-credentials-work": "WORK"})
+        patch = mock.patch.object(platform_setup, "Keychain", return_value=self.keychain)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.clock = FakeClock()
+        self.http = PerTokenHttp(self.clock, {"DEFAULT": "0.11", "WORK": "0.42"})
+
+    def app(self):
+        self.keychain.asked.clear()
+        return build(self.host(MACOS), clock=self.clock, http=self.http).app
+
+    def test_only_a_probe_looks_a_secret_up_and_once(self):
+        # The item without a Claude login has no account anywhere, not even a "?".
+        self.assertEqual(self.app().menu().title, "C 11/20  W 42/20")
+        self.assertEqual(sorted(self.keychain.asked), sorted(self.keychain.tokens))
+        self.keychain.answering = False
+        self.assertEqual(self.app().menu().title, "C 11/20  W 42/20")
+        self.assertEqual(self.keychain.asked, [])
+        session = ClaudeSession("", "", self.home)
+        self.assertEqual(self.app().statusline(session), "C 11/20  W 42/20")
+        self.assertTrue(self.app().session_statusline(session).startswith("C 11/20  "))
+        self.assertEqual([r.label for r in self.app().cached_rows()], ["claude", "claude (work)"])
+        self.assertEqual(self.keychain.asked, [])
+        # Refresh now with a keychain that does not answer: one wait each, all at the same time.
+        self.app().refresh()
+        self.assertEqual(sorted(self.keychain.asked), sorted(self.keychain.tokens))
+
+    def test_a_login_added_to_an_item_without_one_shows_up_with_its_error(self):
+        self.app().menu()
+        self.keychain.tokens["Claude Code-credentials-mcp"] = "NEW"
+        self.http.five["NEW"] = "0.3"
+        self.assertEqual(self.app().menu(force=True).title, "C 11/20  M 30/20  W 42/20")
 
 
 class MostRoomFlowTest(ClaudeDirsTest):

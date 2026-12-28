@@ -5,11 +5,12 @@ import inspect
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import types
 import unittest
 
-from claude_usage.domain import LoginExpired, TokenAccount
+from claude_usage.domain import LoginExpired, NoLogin, TokenAccount
 from claude_usage.i18n import Translator
 from claude_usage.scan import ShellScanner
 from claude_usage.sources import (AccountRegistry, ConfigDirFinder, ConfTokenSource,
@@ -214,22 +215,31 @@ class KeychainTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             acc.token()
 
-    def test_source_lists_one_account_per_service_in_order(self):
-        # One lookup each, also when the token is asked for; a locked keychain keeps its rows.
-        for blob in (creds(2_000_000), ""):
-            with self.subTest(blob=blob):
-                run = FakeRun({"dump-keychain": DUMP, "find-generic-password": blob})
-                accounts = KeychainSource(Keychain(run=run), FakeClock(), Translator()).accounts()
-                self.assertEqual([a.label for a in accounts], ["claude", "claude (abc)", "claude (zzz)"])
-                if blob:
-                    self.assertEqual({a.token() for a in accounts}, {"ACCESS"})
-                self.assertEqual(len(run.calls), 1 + 3)
+    def test_source_lists_one_account_per_service_in_order_and_reads_no_secret(self):
+        run = FakeRun({"dump-keychain": DUMP})
+        accounts = KeychainSource(Keychain(run=run), FakeClock(), Translator()).accounts()
+        self.assertEqual([a.label for a in accounts], ["claude", "claude (abc)", "claude (zzz)"])
+        self.assertEqual(run.calls, [["/usr/bin/security", "dump-keychain"]])
 
-    def test_source_skips_an_item_without_a_claude_login(self):
+    def test_an_item_without_a_claude_login_says_so(self):
         for blob in ("{}", '{"mcpOAuth": {"server": {}}}', '{"claudeAiOauth": null}'):
             with self.subTest(blob=blob):
-                run = FakeRun({"dump-keychain": DUMP, "find-generic-password": blob})
-                self.assertEqual(KeychainSource(Keychain(run=run), FakeClock(), Translator()).accounts(), [])
+                acc = keychain_account("Claude Code-credentials", Keychain(run=FakeRun({"find-generic-password": blob})))
+                with self.assertRaises(NoLogin):
+                    acc.token()
+
+    def test_a_lookup_that_timed_out_is_not_waited_for_again(self):
+        waits = []
+
+        def run(argv, **kwargs):
+            waits.append(kwargs["timeout"])
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+        acc = keychain_account("Claude Code-credentials", Keychain(run=run))
+        for _ in range(2):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                acc.token()
+        self.assertEqual(waits, [10])
 
     def test_source_keeps_an_expired_login_so_its_row_can_say_how_to_renew(self):
         run = FakeRun({"dump-keychain": DUMP, "find-generic-password": creds(500_000)})

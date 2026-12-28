@@ -7,10 +7,10 @@ import json
 import re
 import socket
 from dataclasses import replace
-from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Callable, List, Mapping, Optional, Sequence, Tuple
 
-from .domain import (FIVE_HOUR, FIVE_HOUR_SECONDS, SAME_PERIOD_SECONDS, WEEK_SECONDS, WEEKLY,
-                     Account, ClaudeAccount, Usage, UsageReader, Window)
+from .domain import (FIVE_HOUR, FIVE_HOUR_SECONDS, NO_LOGIN, SAME_PERIOD_SECONDS, WEEK_SECONDS,
+                     WEEKLY, Account, ClaudeAccount, NoLogin, Usage, UsageReader, Window)
 from .infra import HttpClient, HttpResponse, JsonCache
 
 OAUTH_BETA = "oauth-2025-04-20"
@@ -113,7 +113,10 @@ class UsageProbe:
 
     def read(self, account: Account) -> Usage:
         assert isinstance(account, ClaudeAccount)
-        token = account.token()
+        try:
+            token = account.token()
+        except NoLogin:
+            return NO_LOGIN
         short = bool(self._cache.fresh(PROBE_NO_ANSWER, PROBE_FULL_WAIT_EVERY))
         try:
             usage = self.probe(token, PROBE_SHORT_WAIT if short else PROBE_WAIT)
@@ -207,14 +210,18 @@ def cached_usage(d: object) -> Optional[Usage]:
 class UsageService:
     """Usage of an account, read by its provider's reader at most every max_age seconds. On
     failure it falls back to the last good result and reports the error alongside. Every
-    fresh read is also recorded (history: UsageHistory.record); cached reads are not."""
+    fresh read is also recorded (history: UsageHistory.record); cached reads are not.
+    email: whose account it is, for a provider whose reader does not tell. It is saved with
+    the usage, so the numbers never stand under the email of another login."""
 
     def __init__(self, readers: Mapping[str, UsageReader], cache: JsonCache, max_age: float,
-                 history: Callable[[str, Usage], None] = lambda key, usage: None):
+                 history: Callable[[str, Usage], None] = lambda key, usage: None,
+                 email: Callable[[Account], str] = lambda account: ""):
         self._readers = readers
         self._cache = cache
         self._max_age = max_age
         self._history = history
+        self._email = email
 
     def usage(self, account: Account, force: bool = False) -> Tuple[Optional[Usage], Optional[str]]:
         key = account.cache_key
@@ -228,6 +235,8 @@ class UsageService:
         except Exception as e:
             return cached_usage(self._cache.load(key)), describe_error(e)
         self._history(key, usage)
+        if not usage.email:
+            usage = replace(usage, email=self._email(account))
         if usage.partial:
             usage = self._with_last_model_windows(key, usage)
         self._cache.save(key, usage.to_dict())
@@ -246,37 +255,30 @@ class UsageService:
 
 
 class IdentityService:
-    """The text shown after a Claude account's label: its email for a login, "token" for a
-    setup-token. Other providers report their email with their usage."""
+    """The email of a Claude browser login, asked for at most every max_age seconds."""
 
     def __init__(self, profile: ProfileClient, cache: JsonCache, max_age: float):
         self._profile = profile
         self._cache = cache
         self._max_age = max_age
 
-    def detail(self, account: Account) -> str:
-        known = self.cached_detail(account)
+    def email(self, account: Account) -> str:
+        """"" for any other account, and when the email of the login in use is not known."""
         if not isinstance(account, ClaudeAccount) or not account.is_login:
-            return known
+            return ""
         name = account.cache_key + "-email"
+        known = ""
         try:
             token = account.token()
             # A login with another account keeps the place (cache_key) but not the token.
             login = hashlib.sha256(token.encode()).hexdigest()[:16]
-            if (known and self._cache.age(name) < self._max_age
-                    and self._cache.load(name).get("login") == login):
+            cached = self._cache.load(name)
+            if isinstance(cached, dict) and cached.get("login") == login:
+                known = str(cached.get("email") or "")
+            if known and self._cache.age(name) < self._max_age:
                 return known
             email = self._profile.email(token)
         except Exception:
             return known
         self._cache.save(name, {"email": email, "login": login})
         return email
-
-    def cached_detail(self, account: Account) -> str:
-        """detail() from the cache alone, however old: never asks the API or reads a token."""
-        if not isinstance(account, ClaudeAccount):
-            return ""
-        if not account.is_login:
-            return "token"
-        cached: Optional[Dict[str, str]] = self._cache.load(account.cache_key + "-email")
-        return cached.get("email", "") if isinstance(cached, dict) else ""

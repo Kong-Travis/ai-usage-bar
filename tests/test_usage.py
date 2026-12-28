@@ -337,29 +337,29 @@ class IdentityServiceTest(CacheCase):
         self.profile = FakeProfile(*results)
         return IdentityService(self.profile, self.cache, 86400)
 
-    def test_token_account_is_just_token(self):
+    def test_a_token_account_has_no_email_and_is_not_asked_for_one(self):
         svc = self.service()
-        self.assertEqual(svc.detail(TokenAccount("x", "sk-ant-oat01-T")), "token")
+        self.assertEqual(svc.email(TokenAccount("x", "sk-ant-oat01-T")), "")
         self.assertEqual(self.profile.tokens, [])
 
     def test_login_email_is_cached_for_max_age(self):
         svc = self.service("a@b.c", "new@b.c")
         acc = FakeLogin("claude")
-        self.assertEqual(svc.detail(acc), "a@b.c")
+        self.assertEqual(svc.email(acc), "a@b.c")
         self.assertEqual(self.profile.tokens, ["LOGIN-TOKEN"])
         self.clock.advance(86400 - 60)
-        self.assertEqual(svc.detail(acc), "a@b.c")
+        self.assertEqual(svc.email(acc), "a@b.c")
         self.assertEqual(len(self.profile.tokens), 1)
         self.clock.advance(120)
-        self.assertEqual(svc.detail(acc), "new@b.c")
+        self.assertEqual(svc.email(acc), "new@b.c")
         self.assertEqual(len(self.profile.tokens), 2)
 
     def test_another_login_in_the_same_place_is_asked_for_its_email(self):
         svc = self.service("old@b.c", "new@b.c")
         acc = FakeLogin("claude")
-        self.assertEqual(svc.detail(acc), "old@b.c")
+        self.assertEqual(svc.email(acc), "old@b.c")
         acc.token = lambda: "OTHER-LOGIN"
-        self.assertEqual([svc.detail(acc), svc.detail(acc)], ["new@b.c", "new@b.c"])
+        self.assertEqual([svc.email(acc), svc.email(acc)], ["new@b.c", "new@b.c"])
         self.assertEqual(self.profile.tokens, ["LOGIN-TOKEN", "OTHER-LOGIN"])
         with open(self.cache.path(acc.cache_key + "-email")) as f:
             self.assertNotIn("OTHER-LOGIN", f.read())  # never the token itself
@@ -367,13 +367,13 @@ class IdentityServiceTest(CacheCase):
     def test_failure_returns_the_stale_email(self):
         svc = self.service("a@b.c", RuntimeError("profile HTTP 500"))
         acc = FakeLogin("claude")
-        svc.detail(acc)
+        svc.email(acc)
         self.clock.advance(90000)
-        self.assertEqual(svc.detail(acc), "a@b.c")
+        self.assertEqual(svc.email(acc), "a@b.c")
 
     def test_failure_without_cache_is_empty(self):
         svc = self.service(RuntimeError("profile HTTP 500"))
-        self.assertEqual(svc.detail(FakeLogin("claude")), "")
+        self.assertEqual(svc.email(FakeLogin("claude")), "")
 
 
 if __name__ == "__main__":
