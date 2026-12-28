@@ -303,6 +303,10 @@ class UsageServiceTest(CacheCase):
         self.assertEqual(svc.usage(self.account)[0], USAGE_A)
         self.assertEqual(svc.usage(other)[0], USAGE_B)
 
+    def test_error_text_is_one_line(self):  # each line would be a menu item of its own
+        self.assertEqual(describe_error(RuntimeError("HTTP 401: bad\r\n---\n{\n  \"a\": 1\n}")),
+                         'RuntimeError: HTTP 401: bad --- { "a": 1 }')
+
     def test_error_text_is_truncated(self):
         self.assertEqual(describe_error(ValueError("x" * 500)), "ValueError: " + "x" * 160)
 

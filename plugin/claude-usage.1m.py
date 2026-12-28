@@ -1697,7 +1697,8 @@ class ProfileClient:
 
 
 def describe_error(e: Exception) -> str:
-    return "%s: %s" % (type(e).__name__, str(e)[:160])
+    """One line: a line break would start another menu item."""
+    return "%s: %s" % (type(e).__name__, " ".join(str(e).split())[:160])
 
 
 def cached_usage(d: object) -> Optional[Usage]:
