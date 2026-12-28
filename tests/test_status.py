@@ -20,7 +20,7 @@ class ServiceStatusInTheMenu(unittest.TestCase):
     def setUp(self):
         self.home = FakeHome()
         self.addCleanup(self.home.cleanup)
-        self.home.write(".config/claude-usage.conf", "keychain = off\nw = ~/t/w\n")
+        self.home.write(".config/claude-usage.conf", "keychain = off\nnotify = off\nw = ~/t/w\n")
         self.home.write("t/w", tok("W"))
         self.plans = {tok("W"): Plan({"5h": (0.1, HOUR), "7d": (0.2, DAY)})}
 

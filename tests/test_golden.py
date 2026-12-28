@@ -14,7 +14,8 @@ from fakes import FakeHome, FakeServer, Plan, claude_usage, run_plugin, tok
 
 GOLDEN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "golden")
 HOUR, DAY = 3600, 86400
-CONF_NO_KEYCHAIN = "keychain = off\n"
+# notify = off: the plugin runs for real here, and its alerts would show on this desktop.
+CONF_NO_KEYCHAIN = "keychain = off\nnotify = off\n"
 
 
 def scenario_two_accounts(home: FakeHome):

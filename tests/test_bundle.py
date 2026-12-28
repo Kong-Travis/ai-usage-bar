@@ -64,7 +64,7 @@ class BundleShape(unittest.TestCase):
             shutil.copy(BUNDLE, path)
             os.makedirs(os.path.join(home, ".config"))
             with open(os.path.join(home, ".config", "claude-usage.conf"), "w") as f:
-                f.write("keychain = off\n")
+                f.write("keychain = off\nnotify = off\n")
             env = base_env(home)
             env["CLAUDE_USAGE_GITHUB"] = env["CLAUDE_USAGE_STATUS"] = "http://127.0.0.1:9"
             out = subprocess.run([sys.executable, "-I", path], cwd=tmp, env=env,
@@ -104,7 +104,7 @@ class OldReleaseCanUpdate(unittest.TestCase):
             # The updated file must then run on its own.
             os.makedirs(os.path.join(tmp, ".config"), exist_ok=True)
             with open(os.path.join(tmp, ".config", "claude-usage.conf"), "w") as f:
-                f.write("keychain = off\n")
+                f.write("keychain = off\nnotify = off\n")
             env["CLAUDE_USAGE_GITHUB"] = env["CLAUDE_USAGE_STATUS"] = "http://127.0.0.1:9"
             run = subprocess.run([sys.executable, "-I", old_path], env=env, cwd=tmp,
                                  capture_output=True, text=True, encoding="utf-8", timeout=60)
@@ -124,6 +124,7 @@ class UpdateNow(unittest.TestCase):
         with FakeHome() as home:
             installed = home.write("swiftbar/claude-usage.1m.py", "")
             shutil.copyfile(BUNDLE, installed)
+            home.write(".config/claude-usage.conf", "notify = off\n")
             home.write(".cache/claude-usage/update.json", '{"tag": "v0.0.1"}')  # checked just now
             with FakeServer(latest_tag="v9.9.9", plugin_code=new) as server:
                 run_plugin(home, server, "--update", plugin=installed,

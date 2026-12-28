@@ -176,8 +176,20 @@ def base_env(home: str) -> dict:
     return env
 
 
+def require_no_notifications(home: FakeHome) -> None:
+    """The plugin runs for real, so an alert about a fixture would show on this desktop."""
+    conf = os.path.join(home.path, ".config", "claude-usage.conf")
+    text = ""
+    if os.path.exists(conf):
+        with open(conf, encoding="utf-8") as f:
+            text = f.read()
+    if not re.search(r"^notify = off$", text, re.M):
+        raise AssertionError("the fake home needs notify = off in .config/claude-usage.conf")
+
+
 def run_plugin(home: FakeHome, server: FakeServer, *args: str, plugin: str = BUNDLE,
                extra_env: dict[str, str] | None = None) -> str:
+    require_no_notifications(home)
     env = base_env(home.path)
     env.update({"CLAUDE_USAGE_API": server.url, "CLAUDE_USAGE_GITHUB": server.url,
                 "CLAUDE_USAGE_STATUS": server.url})
