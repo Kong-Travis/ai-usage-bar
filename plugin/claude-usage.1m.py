@@ -858,10 +858,12 @@ CONFIG_DIR_VAR = "CLAUDE_CONFIG_DIR"
 CAT_RE = re.compile(r"(?:\$\(|`)\s*(?:cat\s|<)\s*([^)`|<>]+?)(?:(?:\s\d)?\s*[>|][^)`]*)?\s*[)`]")
 GET_CONTENT_RE = re.compile(r"\b(?:Get-Content|gc)\s+(?:-Raw\s+)?(?:-Path\s+)?([\"']?)([^\"'\s;)]+)\1",
                             re.I)
-# The folder in cmd's `set "NAME=folder"`, in quotes (escaped ones inside an alias), or bare.
+# The folder in cmd's `set "NAME=folder"` or `set NAME=folder` (to the end of the command, $T in
+# a doskey macro), in quotes (escaped ones inside an alias), or bare.
 CONFIG_DIR_RE = re.compile(
     r"(?i:\bset)\s+\"" + CONFIG_DIR_VAR + r"=([^\"]+)\""
-    r"|" + CONFIG_DIR_VAR + r"[\"']?\s*=\s*(?:\\?([\"'])((?:(?!\\?\2).)+)\\?\2|((?:\\ |[^\"'\s;])+))")
+    r"|(?i:\bset)\s+" + CONFIG_DIR_VAR + r"=([^\s\"&|<>](?:(?!\$[TtBb])[^\"&|<>])*)"
+    r"|" + CONFIG_DIR_VAR + r"[\"']?\s*=\s*(?:\\?([\"'])((?:(?!\\?\3).)+)\\?\3|((?:\\ |[^\"'\s;])+))")
 # The name a line gives its command: bash alias, PowerShell function, cmd doskey macro.
 NAME_RES = [
     re.compile(r"^\s*alias\s+([\w.-]+)="),
@@ -955,7 +957,7 @@ class ShellScanner:
         dirs = []
         for line in self.lines(path):
             for m in CONFIG_DIR_RE.finditer(line):
-                path = m.group(1) or m.group(3) or m.group(4).replace("\\ ", " ")
+                path = m.group(1) or m.group(2) or m.group(4) or m.group(5).replace("\\ ", " ")
                 dirs.append(expand_path(path, self.home))
         return dirs
 

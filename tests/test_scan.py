@@ -171,6 +171,15 @@ class ConfigDirs(ScanCase):
                 self.assertEqual(self.dirs(line + "\n"), want)
         self.assertEqual(self.dirs('CLAUDE_CONFIG_DIR="" claude "a b"\n'), [])  # emptied, not "a b"
 
+    def test_an_unquoted_cmd_set_reads_to_the_end_of_the_command(self):
+        for line, want in (("set CLAUDE_CONFIG_DIR=C:\\cfg\\ && claude", "C:\\cfg\\"),
+                           ("set CLAUDE_CONFIG_DIR=C:\\a b\\c", "C:\\a b\\c"),
+                           ("@SET CLAUDE_CONFIG_DIR=C:\\a b\\c&claude %*", "C:\\a b\\c"),
+                           ("doskey w=set CLAUDE_CONFIG_DIR=C:\\a b\\c $T claude $*", "C:\\a b\\c"),
+                           ("set CLAUDE_CONFIG_DIR=%USERPROFILE%/My Claude", self.home + "/My Claude")):
+            with self.subTest(line=line):
+                self.assertEqual(self.dirs(line + "\r\n"), [want])
+
     def test_powershell_assignment(self):
         got = self.dirs('$env:CLAUDE_CONFIG_DIR = "$env:USERPROFILE/.claude-ps"\n')
         self.assertEqual(got, [self.home + "/.claude-ps"])
