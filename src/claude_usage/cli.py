@@ -8,12 +8,13 @@ from typing import List, Optional
 
 from .domain import AccountRow, ClaudeSession
 from .i18n import LANGUAGES, Translator, normalize_language
-from .infra import CliLocator
+from .infra import CliLocator, read_stdin
 from .notify import Notifier, macos_notifier, notify_send_notifier
 from .platform_setup import LINUX, MACOS, WINDOWS, Host, build
 from .report import format_report, weekly_report
 from .sources import COLORS_KEY, COMPACT_KEY, set_account_hidden, set_conf_value
 from .tray import TrayBackend, TrayController, TrayNotifier, relaunch
+from .usage import session_windows
 from .view import COLORS, COMPACT, HIDE_ACCOUNT, LANGUAGE, SHOW_ACCOUNT, Action
 from .xbar import ARGOS, SETTING_FLAGS, SWIFTBAR, XbarRenderer
 
@@ -24,7 +25,8 @@ USAGE = """usage: claude-usage [--force | --statusline [--session] | --json | --
   (none)          print the menu for SwiftBar (macOS) or Argos (GNOME)
   --force         probe every account now, ignoring the cache
   --statusline    print the bar title as one line, from the cache only (e.g. Claude Code's
-                  statusLine); never probes, so it spends no quota
+                  statusLine); never probes, so it spends no quota. The limits Claude Code
+                  pipes to it are used for that session's account when they are newer
   --statusline --session
                   only the account of the Claude Code session that runs it (matched by its
                   CLAUDE_CONFIG_DIR or CLAUDE_CODE_OAUTH_TOKEN) and when its tightest limit
@@ -140,11 +142,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         build(host).app.newer_release(fresh=True)
     elif args == ["--force"]:
         build(host).app.refresh()
-    elif args == ["--statusline"]:
-        write_utf8(build(host).app.statusline() + "\n")
-    elif sorted(args) == ["--session", "--statusline"]:
-        session = ClaudeSession.from_env(host.env, host.home)
-        write_utf8(build(host).app.session_statusline(session) + "\n")
+    elif sorted(args) in (["--statusline"], ["--session", "--statusline"]):
+        app = build(host).app
+        line = app.session_statusline if "--session" in args else app.statusline
+        write_utf8(line(ClaudeSession.from_env(host.env, host.home),
+                        session_windows(read_stdin())) + "\n")
     elif args == ["--json"]:
         rows = build(host).app.cached_rows()
         write_utf8(json.dumps([r.to_dict() for r in rows], indent=2, ensure_ascii=False) + "\n")

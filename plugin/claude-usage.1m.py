@@ -89,6 +89,10 @@ class Window:
     seconds: int = 0
     name: str = ""
 
+    def ended(self, now: float) -> bool:
+        """Whether this period is over, so that pct says nothing about the limit now."""
+        return 0 < self.reset <= now
+
     def to_dict(self) -> Dict[str, Any]:
         return {"kind": self.kind, "pct": self.pct, "reset": self.reset,
                 "seconds": self.seconds, "name": self.name}
@@ -103,14 +107,17 @@ class Window:
 @dataclass(frozen=True)
 class Usage:
     """Plan usage of one account: its windows in display order, plus what the provider says
-    about the account itself (plan name, email), "" when it says nothing."""
+    about the account itself (plan name, email), "" when it says nothing.
+    partial: the provider was in trouble and may have left per-model windows out. It is about
+    one reading, so it is not saved."""
     windows: Tuple[Window, ...]
     plan: str = ""
     email: str = ""
+    partial: bool = False
 
-    def percentages(self) -> List[Optional[float]]:
-        """Each window's %, None for a limit the plan does not have."""
-        return [w.pct for w in self.windows]
+    def known(self, now: float) -> List[Window]:
+        """The windows whose % is known now: the plan has the limit and its period still runs."""
+        return [w for w in self.windows if w.pct is not None and not w.ended(now)]
 
     def to_dict(self) -> Dict[str, Any]:
         return {"windows": [w.to_dict() for w in self.windows], "plan": self.plan,
@@ -242,6 +249,7 @@ import queue
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import urllib.error
@@ -325,9 +333,38 @@ class JsonCache:
         except OSError:
             return float("inf")
 
+    def passed_since_saved(self, name: str, epoch: float) -> bool:
+        """Whether the moment epoch came after the document was saved and has passed."""
+        return 0 <= self._clock.now() - epoch < self.age(name)
+
     def fresh(self, name: str, max_age: float) -> Any:
         """The document if it is younger than max_age seconds, else None."""
         return self.load(name) if self.age(name) < max_age else None
+
+
+def read_stdin(timeout: float = 0.5) -> str:
+    """What another program piped to this one, "" when there is nothing: a terminal, no stdin,
+    or a pipe that stays open. os.read on a daemon thread: select cannot wait for a pipe on
+    Windows, and a blocked sys.stdin would hold its lock at exit."""
+    try:
+        if sys.stdin is None or sys.stdin.isatty():
+            return ""
+        fd = sys.stdin.fileno()
+    except (OSError, ValueError):
+        return ""
+    chunks: List[bytes] = []
+
+    def pump() -> None:
+        try:
+            for chunk in iter(lambda: os.read(fd, 65536), b""):
+                chunks.append(chunk)
+        except OSError:
+            pass
+
+    reader = threading.Thread(target=pump, daemon=True)
+    reader.start()
+    reader.join(timeout)
+    return b"".join(chunks).decode("utf-8", "replace")
 
 
 # ---------- command-line tools (codex, agy) ----------
@@ -688,6 +725,8 @@ CATALOG: Dict[str, Dict[str, str]] = {
     "model_weekly": {VI: "{name} (tuần)", EN: "{name} (weekly)"},
     "model_line": {VI: "{name}: {pct}%", EN: "{name}: {pct}%"},
     "no_limit_line": {VI: "{name}: không giới hạn", EN: "{name}: no limit"},
+    # The limit has reset and there is no reading since.
+    "no_reading_yet": {VI: "{name}: đã reset, chưa có số mới", EN: "{name}: reset, no new number yet"},
     "reset_suffix": {VI: "  (reset {left})", EN: "  (resets {left})"},
     # Under a window line, only when the limit needs attention. {left}: "1 giờ 20 phút" /
     # "1h 20m" for pace_runs_out, "sau 2 giờ" / "in 2h" for pace_exhausted.
@@ -1493,6 +1532,7 @@ of every provider's usage."""
 
 import json
 import re
+from dataclasses import replace
 from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 
@@ -1530,6 +1570,48 @@ def has_usage(h: Mapping[str, str]) -> bool:
     return any(name.startswith(RATE_PREFIX) and name.endswith("-utilization") for name in h)
 
 
+def session_windows(text: str) -> Tuple[Window, ...]:
+    """The plan limits in the JSON Claude Code pipes to its status line command, () when it
+    has none. Documented at https://code.claude.com/docs/en/statusline (read 2026-12-28):
+    rate_limits.five_hour and .seven_day, each with used_percentage (0-100) and resets_at
+    (epoch seconds), and each may be absent."""
+    try:
+        limits = json.loads(text)["rate_limits"]
+    except (ValueError, KeyError, TypeError):
+        return ()
+    if not isinstance(limits, dict):
+        return ()
+    found = []
+    for name, kind, seconds in (("five_hour", FIVE_HOUR, FIVE_HOUR_SECONDS),
+                                ("seven_day", WEEKLY, WEEK_SECONDS)):
+        try:
+            found.append(Window(kind, float(limits[name]["used_percentage"]),
+                                int(limits[name].get("resets_at") or 0), seconds))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return tuple(found)
+
+
+def with_session_windows(usage: Optional[Usage], live: Sequence[Window]) -> Optional[Usage]:
+    """usage with the plan-wide windows a Claude Code session reports (session_windows) where
+    they are newer. A session may have been idle for longer than the cache, so neither side is
+    always the newer one: the later period wins, and within one period the higher number,
+    because it only grows."""
+    if not live:
+        return usage
+    windows = list(usage.windows) if usage else []
+    for new in live:
+        i = next((i for i, w in enumerate(windows) if (w.kind, w.name) == (new.kind, "")), None)
+        if i is None:
+            windows.append(new)
+            continue
+        old = windows[i]
+        same = abs(new.reset - old.reset) < SAME_PERIOD_SECONDS
+        if old.pct is None or (new.pct > old.pct if same else new.reset > old.reset):
+            windows[i] = new
+    return replace(usage, windows=tuple(windows)) if usage else Usage(tuple(windows))
+
+
 class UsageProbe:
     """The Claude UsageReader: reads usage from the rate-limit headers of a 1-token request.
 
@@ -1551,6 +1633,7 @@ class UsageProbe:
 
     def probe(self, token: str) -> Usage:
         last = None
+        overloaded = False
         for model in self._models:
             body = json.dumps({
                 "model": model,
@@ -1567,8 +1650,11 @@ class UsageProbe:
                                        "content-type": "application/json",
                                    })
             if has_usage(r.headers):
-                return parse_rate_headers(r.headers, self._model_windows)
+                return replace(parse_rate_headers(r.headers, self._model_windows),
+                               partial=overloaded)
             last = r
+            # A refused model (4xx) is not on the plan; a failing one (5xx) still has its limit.
+            overloaded = overloaded or r.status >= 500
             if r.status == 401:
                 break  # the token is rejected; another model will not change that
         raise RuntimeError(probe_failure(last))
@@ -1632,15 +1718,26 @@ class UsageService:
     def usage(self, account: Account, force: bool = False) -> Tuple[Optional[Usage], Optional[str]]:
         key = account.cache_key
         cached = None if force else cached_usage(self._cache.fresh(key, self._max_age))
-        if cached:
+        # A limit that has reset since is worth a new check at once: it is available again.
+        if cached and not any(w.reset and self._cache.passed_since_saved(key, w.reset)
+                              for w in cached.windows):
             return cached, None
         try:
             usage = self._readers[account.provider].read(account)
         except Exception as e:
             return cached_usage(self._cache.load(key)), describe_error(e)
-        self._cache.save(key, usage.to_dict())
         self._history(key, usage)
+        if usage.partial:
+            usage = self._with_last_model_windows(key, usage)
+        self._cache.save(key, usage.to_dict())
         return usage, None
+
+    def _with_last_model_windows(self, key: str, usage: Usage) -> Usage:
+        """usage plus the per-model windows it lacks, as last read."""
+        last = cached_usage(self._cache.load(key))
+        have = {(w.kind, w.name) for w in usage.windows}
+        kept = [w for w in last.windows if w.name and (w.kind, w.name) not in have] if last else []
+        return replace(usage, windows=usage.windows + tuple(kept))
 
     def cached(self, account: Account) -> Optional[Usage]:
         """The last good usage, however old. Never reads, so it spends no quota."""
@@ -1789,7 +1886,7 @@ def most_room(rows: Sequence[AccountRow], now: float,
         for w in row.usage.windows:
             if w.name or w.pct is None:
                 continue
-            if w.reset and w.reset <= now:
+            if w.ended(now):
                 pressures.append(0.0)
                 continue
             if w.pct >= 100:
@@ -1903,15 +2000,17 @@ def provider_order(rows: Sequence[AccountRow]) -> List[AccountRow]:
     return sorted(rows, key=lambda r: rank.get(r.provider, len(PROVIDERS)))
 
 
-def title_token(r: AccountRow, worst_only: bool = False) -> str:
+def title_token(r: AccountRow, now: float, worst_only: bool = False) -> str:
     """One account in the bar title: "C 13/8/1", or "C 13" with worst_only. A limit the plan
-    does not have is left out, never written as 0; unreadable usage is "C ?"."""
+    does not have is left out, never written as 0; one that has reset since it was read is
+    "?", and so is unreadable usage."""
     if r.usage is None:
         return r.short + " ?"
-    known = [x for x in r.usage.percentages() if x is not None]
+    windows = [w for w in r.usage.windows if w.pct is not None]
     if worst_only:
-        known = [max(known)] if known else []
-    return "%s %s" % (r.short, "/".join("%d" % round(x) for x in known)) if known else r.short
+        windows = sorted(r.usage.known(now) or windows, key=lambda w: w.pct or 0)[-1:]
+    numbers = ["?" if w.ended(now) else "%d" % round(w.pct or 0) for w in windows]
+    return "%s %s" % (r.short, "/".join(numbers)) if numbers else r.short
 
 
 class Presenter:
@@ -1969,14 +2068,15 @@ class Presenter:
         """One account for a Claude Code status line: its bar numbers, then its tightest
         limit (the most used one) and when that resets, e.g.
         "C 13/8/1  5-hour: 13%  (resets in 2h 15m)"."""
-        known = [w for w in r.usage.windows if w.pct is not None] if r.usage else []
+        now = self._clock.now()
+        known = r.usage.known(now) if r.usage else []
         if not known:
-            return title_token(r)
+            return title_token(r, now)
         w = max(known, key=lambda x: (x.pct, -(x.reset or float("inf"))))
         text = self._tr("model_line", name=self.window_name(w), pct="%d" % round(w.pct or 0))
         if w.reset:
             text += self._tr("reset_suffix", left=self.time_left(w.reset))
-        return "%s  %s" % (title_token(r), text)
+        return "%s  %s" % (title_token(r, now), text)
 
     def update_items(self, tag: Optional[str]) -> List[MenuItem]:
         if not tag:
@@ -2000,10 +2100,11 @@ class Presenter:
         (None when it has none)."""
         if not shown:
             return TITLE_BRAND, None
+        now = self._clock.now()
         if len(shown) <= self._max_in_title:
-            return "  ".join(title_token(r) for r in shown), "number_order"
+            return "  ".join(title_token(r, now) for r in shown), "number_order"
         if len(shown) <= 2 * self._max_in_title:
-            return "  ".join(title_token(r, worst_only=True) for r in shown), "number_worst_each"
+            return "  ".join(title_token(r, now, worst_only=True) for r in shown), "number_worst_each"
         if worst is None:  # nothing known: no number, never "0%"
             return TITLE_BRAND, None
         return "%s %d%%" % (TITLE_BRAND, round(worst)), "number_worst_all"
@@ -2028,8 +2129,9 @@ class Presenter:
         # The bar (title, color, worst) covers the visible accounts; the menu lists them all,
         # so a hidden account can be shown again.
         shown = [r for r in rows if r.label not in self._hidden]
-        known = [x for r in shown if r.usage for x in r.usage.percentages() if x is not None]
-        worst = max(known) if known else None
+        now = self._clock.now()
+        worst = max((w.pct or 0 for r in shown if r.usage for w in r.usage.known(now)),
+                    default=None)
         title, legend = self.title(shown, worst)
         # With nothing to show, the bar keeps an icon so the menu can still be opened.
         compact = self._compact or not shown
@@ -2126,6 +2228,9 @@ class Presenter:
                 if w.pct is None:  # the plan has no such limit
                     items.append(MenuItem(tr("no_limit_line", name=name)))
                     continue
+                if w.ended(self._clock.now()):
+                    items.append(MenuItem(tr("no_reading_yet", name=name)))
+                    continue
                 text = tr("model_line", name=name, pct="%d" % round(w.pct))
                 if w.reset:  # 0: unknown
                     text += tr("reset_suffix", left=self.time_left(w.reset))
@@ -2153,6 +2258,7 @@ import os
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from functools import partial
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple, TypeVar
 
@@ -2220,19 +2326,27 @@ class UsageApp:
         write, so nothing spends quota (--statusline, --json)."""
         return self._cached_rows(self._registry.accounts())
 
-    def statusline(self) -> str:
-        """The bar title from the cache alone, e.g. "C 13/8/1  Cx 78/73"."""
-        return self._presenter.present(self.cached_rows(), None).title
+    def statusline(self, session: ClaudeSession, live: Sequence[Window] = ()) -> str:
+        """The bar title from the cache alone, e.g. "C 13/8/1  Cx 78/73". live: the limits the
+        Claude Code session that runs the status line reports for its account."""
+        return self._presenter.present(self._session_rows(session, live)[0], None).title
 
-    def session_statusline(self, session: ClaudeSession) -> str:
-        """The cached limits of the account a Claude Code session uses and when its tightest
-        limit resets (--statusline --session); the whole bar title when no account matches."""
+    def session_statusline(self, session: ClaudeSession, live: Sequence[Window] = ()) -> str:
+        """The limits of the account a Claude Code session uses and when its tightest limit
+        resets (--statusline --session); the whole bar title when no account matches."""
+        rows, own = self._session_rows(session, live)
+        return self._presenter.session_line(own) if own else self._presenter.present(rows, None).title
+
+    def _session_rows(self, session: ClaudeSession,
+                      live: Sequence[Window]) -> Tuple[List[AccountRow], Optional[AccountRow]]:
+        """The cached rows with the session's own limits in its account's row, and that row."""
         accounts = self._registry.accounts()
         rows = self._cached_rows(accounts)
-        for acc, row in zip(accounts, rows):
+        for i, acc in enumerate(accounts):
             if acc.serves(session):
-                return self._presenter.session_line(row)
-        return self._presenter.present(rows, None).title
+                rows[i] = replace(rows[i], usage=with_session_windows(rows[i].usage, live))
+                return rows, rows[i]
+        return rows, None
 
     def labels(self) -> Dict[str, str]:
         """cache_key -> label of every account found now (--history)."""
@@ -2451,7 +2565,7 @@ class LimitAlerts:
     def _check_window(self, row: AccountRow, w: Window, now: int,
                       sent: Dict[str, Dict[str, int]]) -> Optional[Tuple[str, str]]:
         """Update `sent` for one limit; the (title, body) to show, or None."""
-        if w.pct is None or (w.reset and w.reset <= now):
+        if w.pct is None or w.ended(now):
             return None  # no such limit, or numbers from a period that has already ended
         keys = {level: json.dumps([row.provider, row.label, w.kind, w.name, level])
                 for level in NOTIFY_LEVELS}
@@ -3587,7 +3701,8 @@ USAGE = """usage: claude-usage [--force | --statusline [--session] | --json | --
   (none)          print the menu for SwiftBar (macOS) or Argos (GNOME)
   --force         probe every account now, ignoring the cache
   --statusline    print the bar title as one line, from the cache only (e.g. Claude Code's
-                  statusLine); never probes, so it spends no quota
+                  statusLine); never probes, so it spends no quota. The limits Claude Code
+                  pipes to it are used for that session's account when they are newer
   --statusline --session
                   only the account of the Claude Code session that runs it (matched by its
                   CLAUDE_CONFIG_DIR or CLAUDE_CODE_OAUTH_TOKEN) and when its tightest limit
@@ -3703,11 +3818,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         build(host).app.newer_release(fresh=True)
     elif args == ["--force"]:
         build(host).app.refresh()
-    elif args == ["--statusline"]:
-        write_utf8(build(host).app.statusline() + "\n")
-    elif sorted(args) == ["--session", "--statusline"]:
-        session = ClaudeSession.from_env(host.env, host.home)
-        write_utf8(build(host).app.session_statusline(session) + "\n")
+    elif sorted(args) in (["--statusline"], ["--session", "--statusline"]):
+        app = build(host).app
+        line = app.session_statusline if "--session" in args else app.statusline
+        write_utf8(line(ClaudeSession.from_env(host.env, host.home),
+                        session_windows(read_stdin())) + "\n")
     elif args == ["--json"]:
         rows = build(host).app.cached_rows()
         write_utf8(json.dumps([r.to_dict() for r in rows], indent=2, ensure_ascii=False) + "\n")

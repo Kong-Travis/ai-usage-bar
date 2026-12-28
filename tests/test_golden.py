@@ -128,6 +128,62 @@ class CacheOnlyFlags(unittest.TestCase):
                          [("5h", "", 93), ("7d", "", 72), ("7d", "Fable", 50)])
 
 
+class CurrentNumbers(unittest.TestCase):
+    """What the menu and the status line say about a limit is true now, not when it was read."""
+
+    def setUp(self):
+        self.home = FakeHome()
+        self.addCleanup(self.home.cleanup)
+        self.home.write(".config/claude-usage.conf", CONF_NO_KEYCHAIN + "work = ~/work.txt\n")
+        self.home.write("work.txt", tok("WORK"))
+        self.plan = Plan({"5h": (0.13, 2 * HOUR), "7d": (0.08, 3 * DAY), "7d_oi": (0.5, 3 * DAY)})
+        self.now = int(time.time())
+
+    def cache(self, usage, age):
+        import hashlib
+        key = hashlib.sha256(tok("WORK").encode()).hexdigest()[:16]
+        path = self.home.write(".cache/claude-usage/%s.json" % key, json.dumps(usage.to_dict()))
+        os.utime(path, (self.now - age, self.now - age))
+
+    def title(self, *args, **kw):
+        with FakeServer({tok("WORK"): self.plan}) as server:
+            return run_plugin(self.home, server, *args, **kw).splitlines()[0].split(" |")[0]
+
+    def test_a_limit_that_reset_since_the_last_check_is_checked_again_at_once(self):
+        self.cache(claude_usage(100.0, self.now - 10, 8.0, self.now + 3 * DAY), age=60)
+        self.assertEqual(self.title(), "W 13/8/50")
+
+    def test_a_limit_that_reset_since_the_last_reading_is_unknown_not_used_up(self):
+        self.cache(claude_usage(100.0, self.now - HOUR, 8.0, self.now + 3 * DAY), age=2 * HOUR)
+        self.assertEqual(self.title("--statusline"), "W ?/8")
+        self.plan = Plan({}, status=500)
+        self.assertEqual(self.title(), "W ?/8")
+
+    def test_fable_keeps_its_last_number_while_fable_is_overloaded(self):
+        self.cache(claude_usage(10.0, self.now + 2 * HOUR, 8.0, self.now + 3 * DAY,
+                                [("Fable", 50.0, self.now + 3 * DAY)]), age=HOUR)
+        self.plan.fable = 529
+        self.assertEqual(self.title(), "W 13/8/50")
+
+    def test_the_status_line_takes_the_newer_numbers_claude_code_sends_it(self):
+        self.cache(claude_usage(10.0, self.now + HOUR, 30.0, self.now + 3 * DAY), age=HOUR)
+        env = {"CLAUDE_CODE_OAUTH_TOKEN": tok("WORK")}
+
+        def line(five, weekly, *args, **kw):
+            limits = {"five_hour": {"used_percentage": five, "resets_at": self.now + HOUR},
+                      "seven_day": {"used_percentage": weekly, "resets_at": self.now + 3 * DAY}}
+            return self.title("--statusline", *args, stdin=json.dumps({"rate_limits": limits}), **kw)
+
+        # Within a period a number only grows, so the higher one is the newer one.
+        self.assertEqual(line(23.5, 12, extra_env=env), "E 24/30")
+        self.assertTrue(line(42, 31, "--session", extra_env=env).startswith("E 42/31  5 "))
+        # Another account's session changes only its own numbers, here never read before.
+        self.assertEqual(line(42, 31, extra_env={"CLAUDE_CODE_OAUTH_TOKEN": tok("OTHER")}),
+                         "E 42/31  W 10/30")
+        for junk in ("not json", "[]", '{"rate_limits": {"five_hour": {"used_percentage": "x"}}}'):
+            self.assertEqual(self.title("--statusline", stdin=junk, extra_env=env), "E 10/30")
+
+
 class GoldenSwiftBar(unittest.TestCase):
     def check(self, name: str, lang: str = ""):
         got = render(name, extra_env={"CLAUDE_USAGE_LANG": lang} if lang else None)
@@ -172,7 +228,7 @@ class LanguageSwitch(unittest.TestCase):
                 self.assertIn("5 giờ: 0%", run_plugin(home, server))
             with open(os.path.join(home.path, ".config", "claude-usage.conf"), encoding="utf-8") as f:
                 conf = f.read()
-            self.assertEqual(conf, "keychain = off\nwork = ~/tokens/work.txt\nlanguage = vi\n")
+            self.assertEqual(conf, CONF_NO_KEYCHAIN + "work = ~/tokens/work.txt\nlanguage = vi\n")
 
 
 class BarChoices(unittest.TestCase):
@@ -210,7 +266,7 @@ class BarChoices(unittest.TestCase):
                 run_plugin(home, server, "--compact", "off")
                 run_plugin(home, server, "--show", "work")
                 self.assertEqual(run_plugin(home, server), before)
-                self.assertEqual(self.conf(home), "keychain = off\nwork = ~/tokens/work.txt\n"
+                self.assertEqual(self.conf(home), CONF_NO_KEYCHAIN + "work = ~/tokens/work.txt\n"
                                                   "compact = off\n")
                 probes = [r for r in server.requests if r[1] == "/v1/messages"]
                 self.assertEqual(len(probes), 2)  # one per account: settings never re-probe
@@ -234,7 +290,7 @@ class BarChoices(unittest.TestCase):
 
                 run_plugin(home, server, "--colors", "off")
                 self.assertEqual(run_plugin(home, server), plain)
-                self.assertEqual(self.conf(home), "keychain = off\nwork = ~/tokens/work.txt\n"
+                self.assertEqual(self.conf(home), CONF_NO_KEYCHAIN + "work = ~/tokens/work.txt\n"
                                                   "colors = off\n")
                 probes = [r for r in server.requests if r[1] == "/v1/messages"]
                 self.assertEqual(len(probes), 2)  # one per account: settings never re-probe

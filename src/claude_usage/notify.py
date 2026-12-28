@@ -165,7 +165,7 @@ class LimitAlerts:
     def _check_window(self, row: AccountRow, w: Window, now: int,
                       sent: Dict[str, Dict[str, int]]) -> Optional[Tuple[str, str]]:
         """Update `sent` for one limit; the (title, body) to show, or None."""
-        if w.pct is None or (w.reset and w.reset <= now):
+        if w.pct is None or w.ended(now):
             return None  # no such limit, or numbers from a period that has already ended
         keys = {level: json.dumps([row.provider, row.label, w.kind, w.name, level])
                 for level in NOTIFY_LEVELS}

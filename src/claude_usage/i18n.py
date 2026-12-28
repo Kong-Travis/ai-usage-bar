@@ -21,6 +21,8 @@ CATALOG: Dict[str, Dict[str, str]] = {
     "model_weekly": {VI: "{name} (tuần)", EN: "{name} (weekly)"},
     "model_line": {VI: "{name}: {pct}%", EN: "{name}: {pct}%"},
     "no_limit_line": {VI: "{name}: không giới hạn", EN: "{name}: no limit"},
+    # The limit has reset and there is no reading since.
+    "no_reading_yet": {VI: "{name}: đã reset, chưa có số mới", EN: "{name}: reset, no new number yet"},
     "reset_suffix": {VI: "  (reset {left})", EN: "  (resets {left})"},
     # Under a window line, only when the limit needs attention. {left}: "1 giờ 20 phút" /
     # "1h 20m" for pace_runs_out, "sau 2 giờ" / "in 2h" for pace_exhausted.

@@ -5,13 +5,14 @@ import os
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from functools import partial
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple, TypeVar
 
-from .domain import Account, AccountRow, ClaudeSession, Clock, ServiceTrouble, Usage
+from .domain import Account, AccountRow, ClaudeSession, Clock, ServiceTrouble, Usage, Window
 from .sources import AccountRegistry
 from .updater import ReleaseChecker, is_newer
-from .usage import IdentityService, UsageService
+from .usage import IdentityService, UsageService, with_session_windows
 from .view import Menu, Presenter, short_name
 
 
@@ -78,19 +79,27 @@ class UsageApp:
         write, so nothing spends quota (--statusline, --json)."""
         return self._cached_rows(self._registry.accounts())
 
-    def statusline(self) -> str:
-        """The bar title from the cache alone, e.g. "C 13/8/1  Cx 78/73"."""
-        return self._presenter.present(self.cached_rows(), None).title
+    def statusline(self, session: ClaudeSession, live: Sequence[Window] = ()) -> str:
+        """The bar title from the cache alone, e.g. "C 13/8/1  Cx 78/73". live: the limits the
+        Claude Code session that runs the status line reports for its account."""
+        return self._presenter.present(self._session_rows(session, live)[0], None).title
 
-    def session_statusline(self, session: ClaudeSession) -> str:
-        """The cached limits of the account a Claude Code session uses and when its tightest
-        limit resets (--statusline --session); the whole bar title when no account matches."""
+    def session_statusline(self, session: ClaudeSession, live: Sequence[Window] = ()) -> str:
+        """The limits of the account a Claude Code session uses and when its tightest limit
+        resets (--statusline --session); the whole bar title when no account matches."""
+        rows, own = self._session_rows(session, live)
+        return self._presenter.session_line(own) if own else self._presenter.present(rows, None).title
+
+    def _session_rows(self, session: ClaudeSession,
+                      live: Sequence[Window]) -> Tuple[List[AccountRow], Optional[AccountRow]]:
+        """The cached rows with the session's own limits in its account's row, and that row."""
         accounts = self._registry.accounts()
         rows = self._cached_rows(accounts)
-        for acc, row in zip(accounts, rows):
+        for i, acc in enumerate(accounts):
             if acc.serves(session):
-                return self._presenter.session_line(row)
-        return self._presenter.present(rows, None).title
+                rows[i] = replace(rows[i], usage=with_session_windows(rows[i].usage, live))
+                return rows, rows[i]
+        return rows, None
 
     def labels(self) -> Dict[str, str]:
         """cache_key -> label of every account found now (--history)."""

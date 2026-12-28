@@ -71,6 +71,10 @@ class Window:
     seconds: int = 0
     name: str = ""
 
+    def ended(self, now: float) -> bool:
+        """Whether this period is over, so that pct says nothing about the limit now."""
+        return 0 < self.reset <= now
+
     def to_dict(self) -> Dict[str, Any]:
         return {"kind": self.kind, "pct": self.pct, "reset": self.reset,
                 "seconds": self.seconds, "name": self.name}
@@ -85,14 +89,17 @@ class Window:
 @dataclass(frozen=True)
 class Usage:
     """Plan usage of one account: its windows in display order, plus what the provider says
-    about the account itself (plan name, email), "" when it says nothing."""
+    about the account itself (plan name, email), "" when it says nothing.
+    partial: the provider was in trouble and may have left per-model windows out. It is about
+    one reading, so it is not saved."""
     windows: Tuple[Window, ...]
     plan: str = ""
     email: str = ""
+    partial: bool = False
 
-    def percentages(self) -> List[Optional[float]]:
-        """Each window's %, None for a limit the plan does not have."""
-        return [w.pct for w in self.windows]
+    def known(self, now: float) -> List[Window]:
+        """The windows whose % is known now: the plan has the limit and its period still runs."""
+        return [w for w in self.windows if w.pct is not None and not w.ended(now)]
 
     def to_dict(self) -> Dict[str, Any]:
         return {"windows": [w.to_dict() for w in self.windows], "plan": self.plan,

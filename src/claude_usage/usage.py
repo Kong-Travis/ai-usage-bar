@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from .domain import (FIVE_HOUR, FIVE_HOUR_SECONDS, WEEK_SECONDS, WEEKLY, Account, ClaudeAccount,
-                     Usage, UsageReader, Window)
+from .domain import (FIVE_HOUR, FIVE_HOUR_SECONDS, SAME_PERIOD_SECONDS, WEEK_SECONDS, WEEKLY,
+                     Account, ClaudeAccount, Usage, UsageReader, Window)
 from .infra import HttpClient, HttpResponse, JsonCache
 
 OAUTH_BETA = "oauth-2025-04-20"
@@ -44,6 +45,48 @@ def has_usage(h: Mapping[str, str]) -> bool:
     return any(name.startswith(RATE_PREFIX) and name.endswith("-utilization") for name in h)
 
 
+def session_windows(text: str) -> Tuple[Window, ...]:
+    """The plan limits in the JSON Claude Code pipes to its status line command, () when it
+    has none. Documented at https://code.claude.com/docs/en/statusline (read 2026-12-28):
+    rate_limits.five_hour and .seven_day, each with used_percentage (0-100) and resets_at
+    (epoch seconds), and each may be absent."""
+    try:
+        limits = json.loads(text)["rate_limits"]
+    except (ValueError, KeyError, TypeError):
+        return ()
+    if not isinstance(limits, dict):
+        return ()
+    found = []
+    for name, kind, seconds in (("five_hour", FIVE_HOUR, FIVE_HOUR_SECONDS),
+                                ("seven_day", WEEKLY, WEEK_SECONDS)):
+        try:
+            found.append(Window(kind, float(limits[name]["used_percentage"]),
+                                int(limits[name].get("resets_at") or 0), seconds))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return tuple(found)
+
+
+def with_session_windows(usage: Optional[Usage], live: Sequence[Window]) -> Optional[Usage]:
+    """usage with the plan-wide windows a Claude Code session reports (session_windows) where
+    they are newer. A session may have been idle for longer than the cache, so neither side is
+    always the newer one: the later period wins, and within one period the higher number,
+    because it only grows."""
+    if not live:
+        return usage
+    windows = list(usage.windows) if usage else []
+    for new in live:
+        i = next((i for i, w in enumerate(windows) if (w.kind, w.name) == (new.kind, "")), None)
+        if i is None:
+            windows.append(new)
+            continue
+        old = windows[i]
+        same = abs(new.reset - old.reset) < SAME_PERIOD_SECONDS
+        if old.pct is None or (new.pct > old.pct if same else new.reset > old.reset):
+            windows[i] = new
+    return replace(usage, windows=tuple(windows)) if usage else Usage(tuple(windows))
+
+
 class UsageProbe:
     """The Claude UsageReader: reads usage from the rate-limit headers of a 1-token request.
 
@@ -65,6 +108,7 @@ class UsageProbe:
 
     def probe(self, token: str) -> Usage:
         last = None
+        overloaded = False
         for model in self._models:
             body = json.dumps({
                 "model": model,
@@ -81,8 +125,11 @@ class UsageProbe:
                                        "content-type": "application/json",
                                    })
             if has_usage(r.headers):
-                return parse_rate_headers(r.headers, self._model_windows)
+                return replace(parse_rate_headers(r.headers, self._model_windows),
+                               partial=overloaded)
             last = r
+            # A refused model (4xx) is not on the plan; a failing one (5xx) still has its limit.
+            overloaded = overloaded or r.status >= 500
             if r.status == 401:
                 break  # the token is rejected; another model will not change that
         raise RuntimeError(probe_failure(last))
@@ -146,15 +193,26 @@ class UsageService:
     def usage(self, account: Account, force: bool = False) -> Tuple[Optional[Usage], Optional[str]]:
         key = account.cache_key
         cached = None if force else cached_usage(self._cache.fresh(key, self._max_age))
-        if cached:
+        # A limit that has reset since is worth a new check at once: it is available again.
+        if cached and not any(w.reset and self._cache.passed_since_saved(key, w.reset)
+                              for w in cached.windows):
             return cached, None
         try:
             usage = self._readers[account.provider].read(account)
         except Exception as e:
             return cached_usage(self._cache.load(key)), describe_error(e)
-        self._cache.save(key, usage.to_dict())
         self._history(key, usage)
+        if usage.partial:
+            usage = self._with_last_model_windows(key, usage)
+        self._cache.save(key, usage.to_dict())
         return usage, None
+
+    def _with_last_model_windows(self, key: str, usage: Usage) -> Usage:
+        """usage plus the per-model windows it lacks, as last read."""
+        last = cached_usage(self._cache.load(key))
+        have = {(w.kind, w.name) for w in usage.windows}
+        kept = [w for w in last.windows if w.name and (w.kind, w.name) not in have] if last else []
+        return replace(usage, windows=usage.windows + tuple(kept))
 
     def cached(self, account: Account) -> Optional[Usage]:
         """The last good usage, however old. Never reads, so it spends no quota."""

@@ -89,7 +89,7 @@ class ParseRateHeaders(unittest.TestCase):
         u = parse_rate_headers(headers(five=0.1, seven=0.2, models={"a": (0.3, 1), "b": (0.4, 2)}),
                                {"a": "Alpha"})
         self.assertEqual(sorted(m.name for m in models(u)), ["Alpha", "b"])
-        got = u.percentages()
+        got = [w.pct for w in u.windows]
         self.assertEqual(len(got), 4)
         self.assertAlmostEqual(got[0], 10.0)
         self.assertAlmostEqual(got[1], 20.0)
@@ -110,7 +110,6 @@ class ParseRateHeaders(unittest.TestCase):
         u = parse_rate_headers(h, {})
         self.assertEqual((five(u).pct, five(u).reset), (None, 0))
         self.assertAlmostEqual(weekly(u).pct, 58.0)
-        self.assertIsNone(u.percentages()[0])
         self.assertEqual(Usage.from_dict(json.loads(json.dumps(u.to_dict()))), u)
 
 

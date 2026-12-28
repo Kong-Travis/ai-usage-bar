@@ -38,6 +38,7 @@ class Plan:
 
     windows: header suffix -> (utilization 0..1, reset offset in seconds from now),
     e.g. {"5h": (0.13, 8100), "7d": (0.08, 590400), "7d_oi": (0.01, 590400)}.
+    fable: False rejects a Fable request with HTTP 400, a number with that status.
     error: when set, /v1/messages answers `status` with this API error message and no usage
     headers, the way the real API rejects an expired or revoked token.
     """
@@ -110,8 +111,8 @@ class FakeServer:
                     self._send(plan.status, json.dumps({"type": "error", "error": {
                         "type": "authentication_error", "message": plan.error}}).encode())
                     return
-                if "fable" in model and not plan.fable:
-                    self._send(400)
+                if "fable" in model and plan.fable is not True:
+                    self._send(plan.fable or 400)
                     return
                 now = int(time.time())
                 headers = {}
@@ -188,14 +189,14 @@ def require_no_notifications(home: FakeHome) -> None:
 
 
 def run_plugin(home: FakeHome, server: FakeServer, *args: str, plugin: str = BUNDLE,
-               extra_env: dict[str, str] | None = None) -> str:
+               extra_env: dict[str, str] | None = None, stdin: str = "") -> str:
     require_no_notifications(home)
     env = base_env(home.path)
     env.update({"CLAUDE_USAGE_API": server.url, "CLAUDE_USAGE_GITHUB": server.url,
                 "CLAUDE_USAGE_STATUS": server.url})
     env.update(extra_env or {})
     out = subprocess.run([sys.executable, plugin] + list(args), env=env, capture_output=True,
-                         text=True, encoding="utf-8", timeout=60)
+                         text=True, encoding="utf-8", timeout=60, input=stdin)
     if out.returncode != 0:
         raise AssertionError("plugin failed (%d): %s" % (out.returncode, out.stderr))
     with open(plugin, encoding="utf-8") as f:

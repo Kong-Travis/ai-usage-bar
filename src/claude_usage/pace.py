@@ -106,7 +106,7 @@ def most_room(rows: Sequence[AccountRow], now: float,
         for w in row.usage.windows:
             if w.name or w.pct is None:
                 continue
-            if w.reset and w.reset <= now:
+            if w.ended(now):
                 pressures.append(0.0)
                 continue
             if w.pct >= 100:

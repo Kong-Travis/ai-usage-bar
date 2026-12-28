@@ -98,15 +98,17 @@ def provider_order(rows: Sequence[AccountRow]) -> List[AccountRow]:
     return sorted(rows, key=lambda r: rank.get(r.provider, len(PROVIDERS)))
 
 
-def title_token(r: AccountRow, worst_only: bool = False) -> str:
+def title_token(r: AccountRow, now: float, worst_only: bool = False) -> str:
     """One account in the bar title: "C 13/8/1", or "C 13" with worst_only. A limit the plan
-    does not have is left out, never written as 0; unreadable usage is "C ?"."""
+    does not have is left out, never written as 0; one that has reset since it was read is
+    "?", and so is unreadable usage."""
     if r.usage is None:
         return r.short + " ?"
-    known = [x for x in r.usage.percentages() if x is not None]
+    windows = [w for w in r.usage.windows if w.pct is not None]
     if worst_only:
-        known = [max(known)] if known else []
-    return "%s %s" % (r.short, "/".join("%d" % round(x) for x in known)) if known else r.short
+        windows = sorted(r.usage.known(now) or windows, key=lambda w: w.pct or 0)[-1:]
+    numbers = ["?" if w.ended(now) else "%d" % round(w.pct or 0) for w in windows]
+    return "%s %s" % (r.short, "/".join(numbers)) if numbers else r.short
 
 
 class Presenter:
@@ -164,14 +166,15 @@ class Presenter:
         """One account for a Claude Code status line: its bar numbers, then its tightest
         limit (the most used one) and when that resets, e.g.
         "C 13/8/1  5-hour: 13%  (resets in 2h 15m)"."""
-        known = [w for w in r.usage.windows if w.pct is not None] if r.usage else []
+        now = self._clock.now()
+        known = r.usage.known(now) if r.usage else []
         if not known:
-            return title_token(r)
+            return title_token(r, now)
         w = max(known, key=lambda x: (x.pct, -(x.reset or float("inf"))))
         text = self._tr("model_line", name=self.window_name(w), pct="%d" % round(w.pct or 0))
         if w.reset:
             text += self._tr("reset_suffix", left=self.time_left(w.reset))
-        return "%s  %s" % (title_token(r), text)
+        return "%s  %s" % (title_token(r, now), text)
 
     def update_items(self, tag: Optional[str]) -> List[MenuItem]:
         if not tag:
@@ -195,10 +198,11 @@ class Presenter:
         (None when it has none)."""
         if not shown:
             return TITLE_BRAND, None
+        now = self._clock.now()
         if len(shown) <= self._max_in_title:
-            return "  ".join(title_token(r) for r in shown), "number_order"
+            return "  ".join(title_token(r, now) for r in shown), "number_order"
         if len(shown) <= 2 * self._max_in_title:
-            return "  ".join(title_token(r, worst_only=True) for r in shown), "number_worst_each"
+            return "  ".join(title_token(r, now, worst_only=True) for r in shown), "number_worst_each"
         if worst is None:  # nothing known: no number, never "0%"
             return TITLE_BRAND, None
         return "%s %d%%" % (TITLE_BRAND, round(worst)), "number_worst_all"
@@ -223,8 +227,9 @@ class Presenter:
         # The bar (title, color, worst) covers the visible accounts; the menu lists them all,
         # so a hidden account can be shown again.
         shown = [r for r in rows if r.label not in self._hidden]
-        known = [x for r in shown if r.usage for x in r.usage.percentages() if x is not None]
-        worst = max(known) if known else None
+        now = self._clock.now()
+        worst = max((w.pct or 0 for r in shown if r.usage for w in r.usage.known(now)),
+                    default=None)
         title, legend = self.title(shown, worst)
         # With nothing to show, the bar keeps an icon so the menu can still be opened.
         compact = self._compact or not shown
@@ -320,6 +325,9 @@ class Presenter:
                 name = self.window_name(w)
                 if w.pct is None:  # the plan has no such limit
                     items.append(MenuItem(tr("no_limit_line", name=name)))
+                    continue
+                if w.ended(self._clock.now()):
+                    items.append(MenuItem(tr("no_reading_yet", name=name)))
                     continue
                 text = tr("model_line", name=name, pct="%d" % round(w.pct))
                 if w.reset:  # 0: unknown

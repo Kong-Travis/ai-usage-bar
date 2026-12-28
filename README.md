@@ -71,6 +71,8 @@ distribution.
 - Claude Code status line: `--statusline` prints the bar numbers as one line (`C 87/88/94  Cx 78/73`)
   and `--json` prints every account's limits. Both read only what the menu last saved, however
   old, and never check an account themselves, so they spend no quota and take about a second.
+  Claude Code itself sends the 5-hour and weekly numbers of its session to the status line after
+  every answer; when they are newer than the saved ones, that account shows them.
   Add to `~/.claude/settings.json` (on Linux the file is `~/.config/argos/claude-usage.1m.py` or
   `~/.local/share/claude-usage/claude-usage.py`; on Windows it is
   `~/AppData/Local/claude-usage/claude-usage.py`, run with the `python.exe` next to the
@@ -145,6 +147,8 @@ distribution.
   agy = off                     # hide Antigravity
   ```
 
+- A limit that has reset is checked again within a minute instead of waiting for the next
+  3-minute check. Until a check succeeds it shows `?`, never the old number.
 - Shows `?`: click it to see the error, or check `~/.cache/claude-usage/last-run.log`.
 - The file, folder and shortcut names that still say `claude-usage` (the plugin file, the config,
   the cache, the Windows Startup shortcut) are kept from the old name so existing installs update

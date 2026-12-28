@@ -8,6 +8,7 @@ import queue
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import urllib.error
@@ -93,9 +94,38 @@ class JsonCache:
         except OSError:
             return float("inf")
 
+    def passed_since_saved(self, name: str, epoch: float) -> bool:
+        """Whether the moment epoch came after the document was saved and has passed."""
+        return 0 <= self._clock.now() - epoch < self.age(name)
+
     def fresh(self, name: str, max_age: float) -> Any:
         """The document if it is younger than max_age seconds, else None."""
         return self.load(name) if self.age(name) < max_age else None
+
+
+def read_stdin(timeout: float = 0.5) -> str:
+    """What another program piped to this one, "" when there is nothing: a terminal, no stdin,
+    or a pipe that stays open. os.read on a daemon thread: select cannot wait for a pipe on
+    Windows, and a blocked sys.stdin would hold its lock at exit."""
+    try:
+        if sys.stdin is None or sys.stdin.isatty():
+            return ""
+        fd = sys.stdin.fileno()
+    except (OSError, ValueError):
+        return ""
+    chunks: List[bytes] = []
+
+    def pump() -> None:
+        try:
+            for chunk in iter(lambda: os.read(fd, 65536), b""):
+                chunks.append(chunk)
+        except OSError:
+            pass
+
+    reader = threading.Thread(target=pump, daemon=True)
+    reader.start()
+    reader.join(timeout)
+    return b"".join(chunks).decode("utf-8", "replace")
 
 
 # ---------- command-line tools (codex, agy) ----------
