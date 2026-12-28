@@ -288,6 +288,8 @@ class CredentialsFileSourceTest(TempHome):
                            ("expired", creds(500_000)),
                            ("corrupt", "{not json"),
                            ("nokey", "{}"),
+                           ("mcponly", '{"mcpOAuth": {"server": {}}}'),
+                           ("null", '{"claudeAiOauth": null}'),
                            ("badtype", creds("soon"))):
             self.write(os.path.join(name, ".credentials.json"), text)
             self.dirs.append(self.path(name))
@@ -302,12 +304,8 @@ class CredentialsFileSourceTest(TempHome):
     def test_skip_expired_hides_expired_and_corrupt_files(self):
         self.assertEqual(self.labels(True), ["good"])
 
-    def test_keeping_expired_shows_the_expired_login(self):
-        got = self.labels(False)
-        self.assertIn("good", got)
-        self.assertIn("expired", got)
-        self.assertNotIn("empty", got)
-        self.assertNotIn("missing", got)
+    def test_keeping_expired_shows_every_login_even_an_unreadable_one(self):
+        self.assertEqual(self.labels(False), ["good", "expired", "corrupt", "badtype"])
 
 
 class ConfigDirFinderTest(TempHome):

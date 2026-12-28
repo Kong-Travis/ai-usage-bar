@@ -327,11 +327,13 @@ class CredentialsFileSource:
                 continue
             acc = CredentialsFileAccount(path, self._clock, self._tr)
             try:
-                if self._skip_expired and acc.expired():
-                    continue
-            except (OSError, ValueError, KeyError, TypeError):
+                expired = acc.expired()
+            except (KeyError, AttributeError):  # no Claude login in it, e.g. only MCP servers'
                 continue
-            result.append(acc)
+            except (OSError, ValueError, TypeError):
+                expired = True  # unreadable: where it is the real store, its row says why
+            if not (expired and self._skip_expired):
+                result.append(acc)
         return result
 
 
