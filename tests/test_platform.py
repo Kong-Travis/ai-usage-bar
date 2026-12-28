@@ -279,6 +279,12 @@ class BuildTest(TempHome):
                          clock=clock, http=FakeHttp(clock))
         self.assertEqual(services.app.menu().title, "AI ?")
 
+    @unittest.skipIf(os.name == "nt", "nvm's folders are POSIX")
+    def test_a_dangling_nvm_link_does_not_stop_the_menu(self):
+        os.makedirs(os.path.join(self.home, ".nvm", "versions", "node", "v20"))
+        os.symlink("/nowhere", os.path.join(self.home, ".nvm", "versions", "node", "v20", "bin"))
+        self.assertEqual(build(self.host(LINUX), http=FakeHttp(FakeClock())).app.menu().title, "AI ?")
+
     def test_build_without_any_account(self):
         self.write(".config/claude-usage.conf", "keychain = off\n")
         clock = FakeClock()

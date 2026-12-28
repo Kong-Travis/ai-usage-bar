@@ -400,7 +400,8 @@ def cli_search_path(home: str, env: Mapping[str, str], windows: bool) -> str:
 def node_manager_dirs(home: str) -> List[str]:
     """bin folders of nvm (newest Node first) and fnm's default Node, where `npm i -g`
     puts tools such as codex; a login shell adds them to PATH, SwiftBar does not."""
-    nvm = glob.glob(os.path.join(home, ".nvm", "versions", "node", "*", "bin"))
+    nvm = [d for d in glob.glob(os.path.join(home, ".nvm", "versions", "node", "*", "bin"))
+           if os.path.isdir(d)]  # glob also finds a dangling link
     nvm.sort(key=os.path.getmtime, reverse=True)
     fnm = [os.path.join(home, d, "fnm", "aliases", "default", "bin")
            for d in (".local/share", "Library/Application Support")]
