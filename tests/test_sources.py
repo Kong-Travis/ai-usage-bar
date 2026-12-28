@@ -215,9 +215,21 @@ class KeychainTest(unittest.TestCase):
             acc.token()
 
     def test_source_lists_one_account_per_service_in_order(self):
-        src = KeychainSource(Keychain(run=FakeRun({"dump-keychain": DUMP})), FakeClock(), Translator())
-        self.assertEqual([a.label for a in src.accounts()],
-                         ["claude", "claude (abc)", "claude (zzz)"])
+        # One lookup each, also when the token is asked for; a locked keychain keeps its rows.
+        for blob in (creds(2_000_000), ""):
+            with self.subTest(blob=blob):
+                run = FakeRun({"dump-keychain": DUMP, "find-generic-password": blob})
+                accounts = KeychainSource(Keychain(run=run), FakeClock(), Translator()).accounts()
+                self.assertEqual([a.label for a in accounts], ["claude", "claude (abc)", "claude (zzz)"])
+                if blob:
+                    self.assertEqual({a.token() for a in accounts}, {"ACCESS"})
+                self.assertEqual(len(run.calls), 1 + 3)
+
+    def test_source_skips_an_item_without_a_claude_login(self):
+        for blob in ("{}", '{"mcpOAuth": {"server": {}}}', '{"claudeAiOauth": null}'):
+            with self.subTest(blob=blob):
+                run = FakeRun({"dump-keychain": DUMP, "find-generic-password": blob})
+                self.assertEqual(KeychainSource(Keychain(run=run), FakeClock(), Translator()).accounts(), [])
 
     def test_source_keeps_an_expired_login_so_its_row_can_say_how_to_renew(self):
         run = FakeRun({"dump-keychain": DUMP, "find-generic-password": creds(500_000)})

@@ -9,6 +9,7 @@ import re
 import shutil
 import stat
 import subprocess
+from abc import abstractmethod
 from dataclasses import dataclass, replace
 from typing import Callable, Iterable, List, Optional, Sequence, Tuple
 
@@ -156,18 +157,43 @@ def set_conf_value(path: str, key: str, value: Optional[str]) -> None:
 
 # ---------- browser logins ----------
 
-def oauth_expired(oauth: dict, clock: Clock) -> bool:
-    """True when a login's access token is past its expiresAt (ms). No expiry: never expires."""
-    expires_ms = oauth.get("expiresAt") or 0
-    return bool(expires_ms) and expires_ms / 1000 < clock.now()
+class LoginAccount(ClaudeAccount):
+    """A browser login in the credentials JSON of Claude Code, wherever that is stored."""
+    is_login = True
 
+    def __init__(self, label: str, clock: Clock, tr: Translator):
+        super().__init__(label)
+        self._clock = clock
+        self._tr = tr
 
-def login_token(oauth: dict, clock: Clock, tr: Translator) -> str:
-    """The access token of a login, or LoginExpired: only Claude Code can renew it, and
-    probing with an expired token just returns 401."""
-    if oauth_expired(oauth, clock):
-        raise LoginExpired(tr("login_expired"))
-    return oauth["accessToken"]
+    @abstractmethod
+    def credentials(self) -> str:
+        """The JSON text. May raise."""
+
+    def oauth(self) -> dict:
+        return json.loads(self.credentials())["claudeAiOauth"]
+
+    def expired(self) -> bool:
+        """True when the access token is past its expiresAt (ms). No expiry: never expires."""
+        expires_ms = self.oauth().get("expiresAt") or 0
+        return bool(expires_ms) and expires_ms / 1000 < self._clock.now()
+
+    def usable(self) -> Optional[bool]:
+        """False when the login has expired or cannot be read (its row says why), None when
+        the credentials hold no Claude login at all, e.g. only those of MCP servers."""
+        try:
+            return not self.expired()
+        except (KeyError, AttributeError):
+            return None
+        except Exception:
+            return False
+
+    def token(self) -> str:
+        """The access token, or LoginExpired: only Claude Code can renew it, and probing with
+        an expired token just returns 401."""
+        if self.expired():
+            raise LoginExpired(self._tr("login_expired"))
+        return self.oauth()["accessToken"]
 
 
 # ---------- macOS keychain ----------
@@ -199,17 +225,14 @@ class Keychain:
                          capture_output=True, text=True, timeout=10).stdout
 
 
-class KeychainAccount(ClaudeAccount):
-    is_login = True
-
+class KeychainAccount(LoginAccount):
     def __init__(self, service: str, keychain: Keychain, clock: Clock, tr: Translator,
                  config_dir: str = ""):
         suffix = service[len(KEYCHAIN_SERVICE):].strip("-")
-        super().__init__("claude (%s)" % suffix if suffix else "claude")
+        super().__init__("claude (%s)" % suffix if suffix else "claude", clock, tr)
         self.service = service
         self._keychain = keychain
-        self._clock = clock
-        self._tr = tr
+        self._text: Optional[str] = None
         self._config_dir = config_dir
 
     @property
@@ -223,13 +246,15 @@ class KeychainAccount(ClaudeAccount):
     def serves(self, session: ClaudeSession) -> bool:
         return not session.token and self.service == keychain_service(session.config_dir)
 
-    def token(self) -> str:
-        oauth = json.loads(self._keychain.password(self.service))["claudeAiOauth"]
-        return login_token(oauth, self._clock, self._tr)
+    def credentials(self) -> str:
+        """Read once: each lookup starts a process."""
+        if self._text is None:
+            self._text = self._keychain.password(self.service)
+        return self._text
 
 
 class KeychainSource:
-    """Every Claude Code login in the keychain. Unlike the credentials-file fallback, an
+    """Every Claude Code login in the keychain; an item without one is skipped. Unlike the credentials-file fallback, an
     expired one is kept: the keychain is the real store, so the row shows how to renew it.
 
     default_dir: the folder Claude Code uses without CLAUDE_CONFIG_DIR (~/.claude), the home
@@ -253,8 +278,9 @@ class KeychainSource:
                 bare = d.rstrip("/\\") or d
                 for spelling in (bare, bare + os.sep):
                     dirs.setdefault(keychain_service(spelling), spelling)
-        return [KeychainAccount(s, self._keychain, self._clock, self._tr, dirs.get(s, ""))
-                for s in services]
+        found = [KeychainAccount(s, self._keychain, self._clock, self._tr, dirs.get(s, ""))
+                 for s in services]
+        return [acc for acc in found if acc.usable() is not None]
 
 
 # ---------- credentials files (Linux, Windows, macOS fallback) ----------
@@ -268,15 +294,12 @@ def config_dir_label(directory: str) -> str:
     return "claude (%s)" % rest if name.lower().startswith("claude") else name
 
 
-class CredentialsFileAccount(ClaudeAccount):
+class CredentialsFileAccount(LoginAccount):
     """A browser login stored in <config dir>/.credentials.json."""
-    is_login = True
 
     def __init__(self, path: str, clock: Clock, tr: Translator):
-        super().__init__(config_dir_label(os.path.dirname(path)))
+        super().__init__(config_dir_label(os.path.dirname(path)), clock, tr)
         self.path = path
-        self._clock = clock
-        self._tr = tr
 
     @property
     def identity(self) -> str:
@@ -290,15 +313,9 @@ class CredentialsFileAccount(ClaudeAccount):
     def config_dir(self) -> str:
         return os.path.dirname(self.path)
 
-    def oauth(self) -> dict:
+    def credentials(self) -> str:
         with open(self.path, encoding="utf-8") as f:
-            return json.load(f)["claudeAiOauth"]
-
-    def expired(self) -> bool:
-        return oauth_expired(self.oauth(), self._clock)
-
-    def token(self) -> str:
-        return login_token(self.oauth(), self._clock, self._tr)
+            return f.read()
 
 
 def same_path(a: str, b: str) -> bool:
@@ -326,13 +343,8 @@ class CredentialsFileSource:
             if not os.path.isfile(path):
                 continue
             acc = CredentialsFileAccount(path, self._clock, self._tr)
-            try:
-                expired = acc.expired()
-            except (KeyError, AttributeError):  # no Claude login in it, e.g. only MCP servers'
-                continue
-            except (OSError, ValueError, TypeError):
-                expired = True  # unreadable: where it is the real store, its row says why
-            if not (expired and self._skip_expired):
+            usable = acc.usable()
+            if usable or (usable is False and not self._skip_expired):
                 result.append(acc)
         return result
 
