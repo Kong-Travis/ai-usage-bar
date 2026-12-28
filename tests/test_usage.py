@@ -2,6 +2,7 @@
 import srcpath  # noqa: F401  (must come first)
 
 import json
+import os
 import shutil
 import tempfile
 import time
@@ -364,16 +365,24 @@ class IdentityServiceTest(CacheCase):
         with open(self.cache.path(acc.cache_key + "-email")) as f:
             self.assertNotIn("OTHER-LOGIN", f.read())  # never the token itself
 
-    def test_failure_returns_the_stale_email(self):
-        svc = self.service("a@b.c", RuntimeError("profile HTTP 500"))
-        acc = FakeLogin("claude")
-        svc.email(acc)
-        self.clock.advance(90000)
-        self.assertEqual(svc.email(acc), "a@b.c")
+    def age_email(self, acc, seconds):
+        saved = self.clock.t - seconds
+        os.utime(self.cache.path(acc.cache_key + "-email"), (saved, saved))
 
-    def test_failure_without_cache_is_empty(self):
-        svc = self.service(RuntimeError("profile HTTP 500"))
-        self.assertEqual(svc.email(FakeLogin("claude")), "")
+    def test_a_failure_is_not_asked_again_for_five_minutes(self):
+        down = RuntimeError("profile HTTP 500")
+        svc = self.service(down, "a@b.c", down, down)
+        acc = FakeLogin("claude")
+        self.assertEqual([svc.email(acc) for _ in range(5)], [""] * 5)
+        self.assertEqual(len(self.profile.tokens), 1)
+        self.age_email(acc, 301)
+        self.assertEqual(svc.email(acc), "a@b.c")
+        self.age_email(acc, 90000)  # due for a check again, which fails: the email stays
+        self.assertEqual([svc.email(acc) for _ in range(5)], ["a@b.c"] * 5)
+        self.assertEqual(len(self.profile.tokens), 3)
+        acc.token = lambda: "OTHER-LOGIN"  # another login is asked for at once
+        self.assertEqual([svc.email(acc) for _ in range(5)], [""] * 5)
+        self.assertEqual(len(self.profile.tokens), 4)
 
 
 if __name__ == "__main__":

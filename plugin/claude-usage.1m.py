@@ -1752,8 +1752,12 @@ class UsageService:
         return cached_usage(self._cache.load(account.cache_key))
 
 
+PROFILE_RETRY_EVERY = 300  # seconds before a failed email lookup is tried again
+
+
 class IdentityService:
-    """The email of a Claude browser login, asked for at most every max_age seconds."""
+    """The email of a Claude browser login, asked for at most every max_age seconds. A failed
+    lookup counts too, for PROFILE_RETRY_EVERY, so an API in trouble does not delay every probe."""
 
     def __init__(self, profile: ProfileClient, cache: JsonCache, max_age: float):
         self._profile = profile
@@ -1764,22 +1768,24 @@ class IdentityService:
         """"" for any other account, and when the email of the login in use is not known."""
         if not isinstance(account, ClaudeAccount) or not account.is_login:
             return ""
-        name = account.cache_key + "-email"
-        known = ""
         try:
             token = account.token()
-            # A login with another account keeps the place (cache_key) but not the token.
-            login = hashlib.sha256(token.encode()).hexdigest()[:16]
-            cached = self._cache.load(name)
-            if isinstance(cached, dict) and cached.get("login") == login:
-                known = str(cached.get("email") or "")
-            if known and self._cache.age(name) < self._max_age:
-                return known
-            email = self._profile.email(token)
         except Exception:
-            return known
-        self._cache.save(name, {"email": email, "login": login})
-        return email
+            return ""
+        name = account.cache_key + "-email"
+        # A login with another account keeps the place (cache_key) but not the token.
+        login = hashlib.sha256(token.encode()).hexdigest()[:16]
+        entry = self._cache.load(name)
+        if not isinstance(entry, dict) or entry.get("login") != login:
+            entry = {"email": "", "login": login}
+        elif self._cache.age(name) < (PROFILE_RETRY_EVERY if entry.get("failed") else self._max_age):
+            return entry["email"]
+        try:
+            entry = {"email": self._profile.email(token), "login": login}
+        except Exception:
+            entry["failed"] = True
+        self._cache.save(name, entry)
+        return entry["email"]
 
 
 # ---------- claude_usage/updater.py ----------
