@@ -153,7 +153,7 @@ class ActionsTest(unittest.TestCase):
 
     def test_update_failure_shows_an_error_menu(self):
         def boom():
-            raise RuntimeError("download HTTP 404")
+            raise RuntimeError("download\r\n  HTTP 404")  # a line break would break the menu line
 
         h = Harness(update=boom)
         h.controller.on_action(Action(UPDATE))

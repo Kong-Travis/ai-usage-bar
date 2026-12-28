@@ -3664,7 +3664,7 @@ def loading_menu(tr: Translator) -> Menu:
 
 def error_menu(e: Exception, tr: Translator) -> Menu:
     return Menu("AI ?", None, False, None, (
-        MenuItem(tr("error_line", error="%s: %s" % (type(e).__name__, str(e)[:160])), color="gray"),
+        MenuItem(tr("error_line", error=describe_error(e)), color="gray"),
         MenuItem(tr("refresh_now"), action=Action(REFRESH)),
         SEPARATOR, quit_item(tr)))
 
