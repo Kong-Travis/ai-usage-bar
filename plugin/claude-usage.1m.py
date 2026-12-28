@@ -1535,6 +1535,7 @@ class SelfUpdater:
 of every provider's usage."""
 
 
+import hashlib
 import json
 import re
 from dataclasses import replace
@@ -1763,13 +1764,17 @@ class IdentityService:
         if not isinstance(account, ClaudeAccount) or not account.is_login:
             return known
         name = account.cache_key + "-email"
-        if known and self._cache.age(name) < self._max_age:
-            return known
         try:
-            email = self._profile.email(account.token())
+            token = account.token()
+            # A login with another account keeps the place (cache_key) but not the token.
+            login = hashlib.sha256(token.encode()).hexdigest()[:16]
+            if (known and self._cache.age(name) < self._max_age
+                    and self._cache.load(name).get("login") == login):
+                return known
+            email = self._profile.email(token)
         except Exception:
             return known
-        self._cache.save(name, {"email": email})
+        self._cache.save(name, {"email": email, "login": login})
         return email
 
     def cached_detail(self, account: Account) -> str:

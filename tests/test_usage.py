@@ -344,6 +344,16 @@ class IdentityServiceTest(CacheCase):
         self.assertEqual(svc.detail(acc), "new@b.c")
         self.assertEqual(len(self.profile.tokens), 2)
 
+    def test_another_login_in_the_same_place_is_asked_for_its_email(self):
+        svc = self.service("old@b.c", "new@b.c")
+        acc = FakeLogin("claude")
+        self.assertEqual(svc.detail(acc), "old@b.c")
+        acc.token = lambda: "OTHER-LOGIN"
+        self.assertEqual([svc.detail(acc), svc.detail(acc)], ["new@b.c", "new@b.c"])
+        self.assertEqual(self.profile.tokens, ["LOGIN-TOKEN", "OTHER-LOGIN"])
+        with open(self.cache.path(acc.cache_key + "-email")) as f:
+            self.assertNotIn("OTHER-LOGIN", f.read())  # never the token itself
+
     def test_failure_returns_the_stale_email(self):
         svc = self.service("a@b.c", RuntimeError("profile HTTP 500"))
         acc = FakeLogin("claude")
