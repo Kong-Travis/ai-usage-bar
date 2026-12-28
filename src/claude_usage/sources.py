@@ -286,9 +286,9 @@ class KeychainSource:
 # ---------- credentials files (Linux, Windows, macOS fallback) ----------
 
 def config_dir_label(directory: str) -> str:
-    """~/.claude -> "claude", ~/.claude-work -> "claude (work)"."""
+    """~/.claude -> "claude", ~/.claude-work or "~/Claude work" -> "claude (work)"."""
     name = os.path.basename(os.path.normpath(directory)).lstrip(".")
-    rest = re.sub(r"^claude[-_.]?", "", name, flags=re.I)
+    rest = re.sub(r"^claude[-_. ]?", "", name, flags=re.I)
     if not rest:
         return "claude"
     return "claude (%s)" % rest if name.lower().startswith("claude") else name

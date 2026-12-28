@@ -10,9 +10,13 @@ TOKEN_VAR = "CLAUDE_CODE_OAUTH_TOKEN"
 CONFIG_DIR_VAR = "CLAUDE_CONFIG_DIR"
 # Value read from a file: bash `$(cat FILE)`, `$(< FILE)` or backticks, with a redirection or
 # a pipe after FILE or not; PowerShell `Get-Content FILE` / `gc FILE`.
-CAT_RE = re.compile(r"(?:\$\(|`)\s*(?:cat\s|<)\s*([^)`|<>]+?)\s*(?:\d?[>|][^)`]*)?[)`]")
+CAT_RE = re.compile(r"(?:\$\(|`)\s*(?:cat\s|<)\s*([^)`|<>]+?)(?:(?:\s\d)?\s*[>|][^)`]*)?\s*[)`]")
 GET_CONTENT_RE = re.compile(r"\b(?:Get-Content|gc)\s+(?:-Raw\s+)?(?:-Path\s+)?([\"']?)([^\"'\s;)]+)\1",
                             re.I)
+# The folder in cmd's `set "NAME=folder"`, in quotes (escaped ones inside an alias), or bare.
+CONFIG_DIR_RE = re.compile(
+    r"(?i:\bset)\s+\"" + CONFIG_DIR_VAR + r"=([^\"]+)\""
+    r"|" + CONFIG_DIR_VAR + r"[\"']?\s*=\s*(?:\\?([\"'])((?:(?!\\?\2).)+)\\?\2|((?:\\ |[^\"'\s;])+))")
 # The name a line gives its command: bash alias, PowerShell function, cmd doskey macro.
 NAME_RES = [
     re.compile(r"^\s*alias\s+([\w.-]+)="),
@@ -104,8 +108,9 @@ class ShellScanner:
         """Directories assigned to CLAUDE_CONFIG_DIR, e.g. alias claude-work='CLAUDE_CONFIG_DIR=~/.claude-work claude'."""
         dirs = []
         for line in self.lines(path):
-            for m in re.finditer(CONFIG_DIR_VAR + r"[\"']?\s*=\s*([\"']?)([^\"'\s;]+)\1", line):
-                dirs.append(expand_path(m.group(2), self.home))
+            for m in CONFIG_DIR_RE.finditer(line):
+                path = m.group(1) or m.group(3) or m.group(4).replace("\\ ", " ")
+                dirs.append(expand_path(path, self.home))
         return dirs
 
     @staticmethod

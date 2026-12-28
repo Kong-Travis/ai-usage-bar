@@ -247,6 +247,7 @@ class ConfigDirLabel(unittest.TestCase):
             (join("h", ".claude-work"), "claude (work)"),
             (join("h", ".claude_work"), "claude (work)"),
             (join("h", ".claude.work"), "claude (work)"),
+            (join("h", "Claude work"), "claude (work)"),
             (join("h", ".claude-work") + os.sep, "claude (work)"),
             (join("h", "claude"), "claude"),
             (join("h", ".work"), "work"),

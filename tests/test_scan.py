@@ -51,10 +51,11 @@ class TokensFromShellFiles(ScanCase):
         self.assertEqual(got, [("w", tok("SP"))])
 
     def test_other_ways_to_read_a_file(self):
-        self.write("my tokens/t.txt", tok("F"))
-        path = "~/my tokens/t.txt"
+        self.write("my tokens/t2", tok("F"))  # the digit belongs to the name, not to a redirection
+        path = "~/my tokens/t2"
         for form in ("$(cat %s 2>/dev/null)", "$(cat %s 2> /dev/null || true)", "$(< %s)", "$(<%s)",
-                     "$(cat %s | tr -d '\\n')", "`cat %s`", "`cat %s 2>/dev/null`"):
+                     "$(cat %s | tr -d '\\n')", "$(cat %s|tr -d '\\n')", "$(cat %s>&1)", "`cat %s`",
+                     "`cat %s 2>/dev/null`"):
             with self.subTest(form=form):
                 self.assertEqual(self.tokens("export CLAUDE_CODE_OAUTH_TOKEN=" + form % path),
                                  [("default", tok("F"))])
@@ -146,6 +147,19 @@ class ConfigDirs(ScanCase):
     def test_export_with_quotes_and_home_variable(self):
         got = self.dirs('export CLAUDE_CONFIG_DIR="$HOME/.claude-a"\nexport CLAUDE_CONFIG_DIR=${HOME}/.claude-b\n')
         self.assertEqual(got, [self.home + "/.claude-a", self.home + "/.claude-b"])
+
+    def test_a_path_with_spaces(self):
+        want = [self.home + "/My Claude"]
+        for line in ('export CLAUDE_CONFIG_DIR="$HOME/My Claude"',
+                     "alias w='CLAUDE_CONFIG_DIR=\"$HOME/My Claude\" claude --model \"x y\"'",
+                     "alias w=\"CLAUDE_CONFIG_DIR='$HOME/My Claude' claude\"",
+                     'alias w="CLAUDE_CONFIG_DIR=\\"$HOME/My Claude\\" claude"',
+                     "CLAUDE_CONFIG_DIR=$HOME/My\\ Claude claude",
+                     '$env:CLAUDE_CONFIG_DIR = "$env:USERPROFILE/My Claude"',
+                     'SET "CLAUDE_CONFIG_DIR=%USERPROFILE%/My Claude"'):
+            with self.subTest(line=line):
+                self.assertEqual(self.dirs(line + "\n"), want)
+        self.assertEqual(self.dirs('CLAUDE_CONFIG_DIR="" claude "a b"\n'), [])  # emptied, not "a b"
 
     def test_powershell_assignment(self):
         got = self.dirs('$env:CLAUDE_CONFIG_DIR = "$env:USERPROFILE/.claude-ps"\n')
