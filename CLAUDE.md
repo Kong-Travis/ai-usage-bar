@@ -104,3 +104,19 @@ A passing unit suite is not enough. Check the flows the change touches:
 - Self-update: `tests/test_bundle.py` runs the real v1.2.2 updater against the new bundle.
 - Browser automation (Playwright MCP, headless) only where a flow has a web page, such as a
   GitHub release page or README after a release.
+
+## Backlog and product choices
+
+### 2026-12-28
+
+Compared with CodexBar, the closest menu bar tool (https://github.com/steipete/CodexBar, read
+2026-12-28): reset countdowns, quota alerts, pace, history and provider status. This project
+already has each of them, so none was added again. The gap was how far the numbers can be trusted:
+
+| Choice | Why |
+|---|---|
+| A limit whose reset has passed shows `?` until it is read again, and is read again at once | The old percentage was shown as if it were current |
+| The status line uses the `rate_limits` that Claude Code sends on stdin | They are fresher than the cache and cost no probe (https://code.claude.com/docs/en/statusline, read 2026-12-28) |
+| A setting change keeps a linked or private config file as it is | It replaced the link with a plain file and dropped the file mode |
+
+Not checked on that day: a real SwiftBar menu, real accounts, the Docker (Linux) part and Windows.
