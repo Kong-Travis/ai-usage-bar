@@ -527,6 +527,50 @@ class ApiOutageFlowTest(ClaudeDirsTest):
             self.assertEqual(self.redraw(), ("C 60/20", True, [("messages", 20)]))
 
 
+class LoginSwitchFlowTest(ClaudeDirsTest):
+    """Another login in the same config folder: the email and the numbers in the menu always
+    belong to the same one."""
+
+    def setUp(self):
+        super().setUp()
+        self.write(".config/claude-usage.conf", "")
+        self.server = FakeServer({
+            "OLD": Plan({"5h": (0.95, 3600), "7d": (0.2, 86400), "7d_oi": (0.7, 86400)}, email="old@x.y"),
+            "NEW": Plan({"5h": (0.1, 3600), "7d": (0.3, 86400)}, email="new@x.y")})
+        self.server.__enter__()
+        self.addCleanup(self.server.__exit__)
+        self.login(".claude", "OLD")
+        self.assertEqual(self.redraw(force=True), ("C 95/20/70", "C: claude - old@x.y"))
+        self.login(".claude", "NEW")
+
+    def redraw(self, force=False):
+        env = {"CLAUDE_USAGE_API": self.server.url, "CLAUDE_USAGE_GITHUB": self.server.url,
+               "CLAUDE_USAGE_STATUS": self.server.url}
+        app = build(self.host(LINUX, env)).app
+        if force:
+            app.refresh()
+        menu = app.menu()
+        return menu.title, next(i.text for i in menu.items if i.text.startswith("C: "))
+
+    def test_the_email_changes_together_with_the_numbers(self):
+        self.assertEqual(self.redraw(), ("C 95/20/70", "C: claude - old@x.y"))  # from the cache
+        self.assertEqual(self.redraw(force=True), ("C 10/30", "C: claude - new@x.y"))
+
+    def test_a_refused_new_login_does_not_show_the_old_account(self):
+        self.server.plans["NEW"].status = 403
+        self.server.plans["NEW"].error = "not allowed"
+        for _ in range(2):
+            self.assertEqual(self.redraw(force=True), ("C ?", "C: claude"))
+
+    def test_a_renewed_token_keeps_the_last_numbers_through_an_error(self):
+        self.server.plans["NEW"] = Plan(status=500, error="oops", email="old@x.y")
+        self.assertEqual(self.redraw(force=True), ("C 95/20/70", "C: claude - old@x.y"))
+
+    def test_the_old_accounts_model_limit_is_not_filled_in_for_the_new_one(self):
+        self.server.plans["NEW"].fable = 529
+        self.assertEqual(self.redraw(force=True), ("C 10/30", "C: claude - new@x.y"))
+
+
 class HistoryPaceFlowTest(ClaudeDirsTest):
     """The recent rate from the history reaches both the menu warning and the notification."""
 

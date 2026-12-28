@@ -1721,7 +1721,8 @@ class UsageService:
         try:
             usage = self._readers[account.provider].read(account)
         except Exception as e:
-            return cached_usage(self._cache.load(key)), describe_error(e)
+            # An API that did not answer in time is not asked, and waited for, a second time.
+            return self._last(key, "" if timed_out(e) else self._email(account)), describe_error(e)
         self._history(key, usage)
         if not usage.email:
             usage = replace(usage, email=self._email(account))
@@ -1730,9 +1731,18 @@ class UsageService:
         self._cache.save(key, usage.to_dict())
         return usage, None
 
+    def _last(self, key: str, email: str) -> Optional[Usage]:
+        """The last good usage. That of another login than email ("": not known whose) says
+        nothing about this one and is forgotten."""
+        last = cached_usage(self._cache.load(key))
+        if last and last.email and email and last.email != email:
+            self._cache.save(key, None)
+            return None
+        return last
+
     def _with_last_model_windows(self, key: str, usage: Usage) -> Usage:
         """usage plus the per-model windows it lacks, as last read."""
-        last = cached_usage(self._cache.load(key))
+        last = self._last(key, usage.email)
         have = {(w.kind, w.name) for w in usage.windows}
         kept = [w for w in last.windows if w.name and (w.kind, w.name) not in have] if last else []
         return replace(usage, windows=usage.windows + tuple(kept))
