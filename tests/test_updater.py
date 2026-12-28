@@ -7,6 +7,7 @@ import shutil
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from claude_usage.infra import HttpResponse, JsonCache
 from claude_usage.updater import ReleaseChecker, SelfUpdater, is_newer, parse_version
@@ -115,6 +116,28 @@ class ReleaseCheckerTest(TempCase):
 
     def test_error_without_cache_gives_none(self):
         self.assertIsNone(self.checker(OSError("offline")).latest())
+
+    def test_a_failed_check_waits_max_age_too(self):
+        # Every redraw (one a minute) used to ask again and wait for the timeout.
+        for failure in (OSError("timed out"), HttpResponse(403)):
+            with self.subTest(failure=failure):
+                self.cache.save("update", {"tag": "v1.3.0"})
+                self.clock.t = time.time() + 4000
+                c = self.checker(failure, release("v1.4.0"))
+                with mock.patch("os.replace", self.replace_now):
+                    self.assertEqual([c.latest() for _ in range(3)], ["v1.3.0"] * 3)
+                self.assertEqual(len(self.http.requests), 1)
+                self.clock.t += 4000
+                self.assertEqual(c.latest(), "v1.4.0")
+
+    def replace_now(self, src, dst):
+        """os.replace, dating the file by the fake clock."""
+        os.utime(src, (self.clock.t, self.clock.t))
+        os.rename(src, dst)
+
+    def test_a_cache_that_is_not_an_object_is_no_cache(self):
+        self.cache.save("update", ["x"])
+        self.assertEqual(self.checker(release("v1.4.0")).latest(), "v1.4.0")
 
 
 class FakeChecker:

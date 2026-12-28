@@ -20,7 +20,8 @@ def is_newer(tag: Optional[str], version: str) -> bool:
 
 
 class ReleaseChecker:
-    """The newest release tag, asking GitHub at most every max_age seconds."""
+    """The newest release tag, asking GitHub at most every max_age seconds. A check that failed
+    counts too, so an unreachable GitHub does not delay every redraw."""
 
     def __init__(self, http: HttpClient, github_api: str, repo: str, cache: JsonCache,
                  max_age: float):
@@ -32,8 +33,9 @@ class ReleaseChecker:
     def latest(self, fresh: bool = False) -> Optional[str]:
         """fresh: ask GitHub even within max_age; the cached tag stays the fallback."""
         cached = self._cache.load(UPDATE_CACHE)
-        if not fresh and cached and self._cache.age(UPDATE_CACHE) < self._max_age:
-            return cached.get("tag")
+        known = cached.get("tag") if isinstance(cached, dict) else None
+        if not fresh and isinstance(cached, dict) and self._cache.age(UPDATE_CACHE) < self._max_age:
+            return known
         try:
             r = self._http.request(self._url, timeout=10,
                                    headers={"Accept": "application/vnd.github+json"})
@@ -41,7 +43,7 @@ class ReleaseChecker:
                 raise RuntimeError("GitHub HTTP %d" % r.status)
             tag = r.json()["tag_name"]
         except Exception:
-            return (cached or {}).get("tag")
+            tag = known
         self._cache.save(UPDATE_CACHE, {"tag": tag})
         return tag
 
