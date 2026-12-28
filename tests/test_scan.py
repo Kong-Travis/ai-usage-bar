@@ -50,6 +50,15 @@ class TokensFromShellFiles(ScanCase):
         got = self.tokens("alias w='CLAUDE_CODE_OAUTH_TOKEN=$(cat ~/my tokens/work token.txt) claude'\n")
         self.assertEqual(got, [("w", tok("SP"))])
 
+    def test_other_ways_to_read_a_file(self):
+        self.write("my tokens/t.txt", tok("F"))
+        path = "~/my tokens/t.txt"
+        for form in ("$(cat %s 2>/dev/null)", "$(cat %s 2> /dev/null || true)", "$(< %s)", "$(<%s)",
+                     "$(cat %s | tr -d '\\n')", "`cat %s`", "`cat %s 2>/dev/null`"):
+            with self.subTest(form=form):
+                self.assertEqual(self.tokens("export CLAUDE_CODE_OAUTH_TOKEN=" + form % path),
+                                 [("default", tok("F"))])
+
     def test_cat_with_home_variable(self):
         self.write("t.txt", tok("HV"))
         got = self.tokens('export CLAUDE_CODE_OAUTH_TOKEN="$(cat $HOME/t.txt)"\n')

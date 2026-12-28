@@ -8,8 +8,9 @@ from typing import List, Optional, Tuple
 TOKEN_RE = re.compile(r"sk-ant-oat\d+-[A-Za-z0-9_-]+")
 TOKEN_VAR = "CLAUDE_CODE_OAUTH_TOKEN"
 CONFIG_DIR_VAR = "CLAUDE_CONFIG_DIR"
-# Value read from a file: bash `$(cat FILE)`, PowerShell `Get-Content FILE` / `gc FILE`.
-CAT_RE = re.compile(r"\$\(\s*cat\s+([^)]+?)\s*\)")
+# Value read from a file: bash `$(cat FILE)`, `$(< FILE)` or backticks, with a redirection or
+# a pipe after FILE or not; PowerShell `Get-Content FILE` / `gc FILE`.
+CAT_RE = re.compile(r"(?:\$\(|`)\s*(?:cat\s|<)\s*([^)`|<>]+?)\s*(?:\d?[>|][^)`]*)?[)`]")
 GET_CONTENT_RE = re.compile(r"\b(?:Get-Content|gc)\s+(?:-Raw\s+)?(?:-Path\s+)?([\"']?)([^\"'\s;)]+)\1",
                             re.I)
 # The name a line gives its command: bash alias, PowerShell function, cmd doskey macro.
