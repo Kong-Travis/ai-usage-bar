@@ -2911,7 +2911,8 @@ HISTORY_FILE = "history.jsonl"
 # Two full weeks, so --report can set the last 7 days against the 7 before.
 HISTORY_KEEP_SECONDS = 15 * 86400
 HISTORY_TRIM_AFTER_SECONDS = 16 * 86400
-HISTORY_MAX_BYTES = 16 * 1024 * 1024
+# About twice what a dozen accounts write in that time; a trim over it keeps at most half of it.
+HISTORY_MAX_BYTES = 64 * 1024 * 1024
 # Pace reads only the end of the file: far more than 90 minutes of samples for a dozen accounts.
 HISTORY_TAIL_BYTES = 512 * 1024
 HISTORY_CSV_COLUMNS = ("time", "account", "key", "kind", "name", "pct", "reset")
