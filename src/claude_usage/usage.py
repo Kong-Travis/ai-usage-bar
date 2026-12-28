@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import socket
 from dataclasses import replace
 from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -15,6 +16,12 @@ from .infra import HttpClient, HttpResponse, JsonCache
 OAUTH_BETA = "oauth-2025-04-20"
 RATE_PREFIX = "anthropic-ratelimit-unified-"
 PROBE_SYSTEM = "You are Claude Code, Anthropic's official CLI for Claude."
+# Seconds a probe waits for the API. After a probe that got no answer in time the next ones wait
+# only the shorter time, so an outage does not hold up every redraw; each redraw still asks, so
+# the numbers are back with the first one after the API is. A full wait every
+# PROBE_FULL_WAIT_EVERY seconds lets an API that is only slow recover too.
+PROBE_WAIT, PROBE_SHORT_WAIT, PROBE_FULL_WAIT_EVERY = 20, 5, 300
+PROBE_NO_ANSWER = "claude-no-answer"  # the cache entry of the last full wait without an answer
 
 
 def parse_rate_headers(h: Mapping[str, str], model_windows: Mapping[str, str]) -> Usage:
@@ -97,17 +104,28 @@ class UsageProbe:
     """
 
     def __init__(self, http: HttpClient, api: str, models: Sequence[str],
-                 model_windows: Mapping[str, str]):
+                 model_windows: Mapping[str, str], cache: JsonCache):
         self._http = http
         self._api = api
         self._models = models
         self._model_windows = model_windows
+        self._cache = cache
 
     def read(self, account: Account) -> Usage:
         assert isinstance(account, ClaudeAccount)
-        return self.probe(account.token())
+        token = account.token()
+        short = bool(self._cache.fresh(PROBE_NO_ANSWER, PROBE_FULL_WAIT_EVERY))
+        try:
+            usage = self.probe(token, PROBE_SHORT_WAIT if short else PROBE_WAIT)
+        except Exception as e:
+            if timed_out(e) and not short:
+                self._cache.save(PROBE_NO_ANSWER, True)
+            raise
+        if short:
+            self._cache.save(PROBE_NO_ANSWER, False)
+        return usage
 
-    def probe(self, token: str) -> Usage:
+    def probe(self, token: str, timeout: float = PROBE_WAIT) -> Usage:
         last = None
         overloaded = False
         for model in self._models:
@@ -118,8 +136,8 @@ class UsageProbe:
                 "messages": [{"role": "user", "content": "hi"}],
             }).encode()
             # A rate-limited account (429) still returns the usage headers.
-            r = self._http.request(self._api + "/v1/messages", method="POST", body=body, timeout=20,
-                                   headers={
+            r = self._http.request(self._api + "/v1/messages", method="POST", body=body,
+                                   timeout=timeout, headers={
                                        "Authorization": "Bearer " + token,
                                        "anthropic-beta": OAUTH_BETA,
                                        "anthropic-version": "2023-06-01",
@@ -134,6 +152,12 @@ class UsageProbe:
             if r.status == 401:
                 break  # the token is rejected; another model will not change that
         raise RuntimeError(probe_failure(last))
+
+
+def timed_out(e: BaseException) -> bool:
+    """Whether a request ended for want of an answer in time, while connecting (urllib wraps
+    that one) or after."""
+    return isinstance(getattr(e, "reason", e), socket.timeout)
 
 
 def probe_failure(r: Optional[HttpResponse]) -> str:

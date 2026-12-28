@@ -113,12 +113,20 @@ class ParseRateHeaders(unittest.TestCase):
         self.assertEqual(Usage.from_dict(json.loads(json.dumps(u.to_dict()))), u)
 
 
-class UsageProbeTest(unittest.TestCase):
+class CacheCase(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="cub-usage-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.clock = FakeClock()
+        self.cache = JsonCache(self.dir, self.clock)
+
+
+class UsageProbeTest(CacheCase):
     API = "http://127.0.0.1:9"
 
     def probe(self, *responses):
         http = FakeHttp(*responses)
-        return UsageProbe(http, self.API, PROBE_MODELS, MODEL_WINDOWS), http
+        return UsageProbe(http, self.API, PROBE_MODELS, MODEL_WINDOWS, self.cache), http
 
     def test_first_model_with_headers_wins_and_request_is_well_formed(self):
         probe, http = self.probe(HttpResponse(200, headers(models={"oi": (0.01, 5)})))
@@ -189,14 +197,6 @@ class ProfileClientTest(unittest.TestCase):
         with self.assertRaises(RuntimeError) as cm:
             ProfileClient(FakeHttp(HttpResponse(401)), "http://x").email("TOK")
         self.assertIn("401", str(cm.exception))
-
-
-class CacheCase(unittest.TestCase):
-    def setUp(self):
-        self.dir = tempfile.mkdtemp(prefix="cub-usage-")
-        self.addCleanup(shutil.rmtree, self.dir, True)
-        self.clock = FakeClock()
-        self.cache = JsonCache(self.dir, self.clock)
 
 
 class FakeProbe:

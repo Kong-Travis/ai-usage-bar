@@ -92,12 +92,13 @@ def build_claude_sources(host: Host, config: UserConfig, clock: Clock,
 
 
 def build_providers(host: Host, config: UserConfig, clock: Clock, tr: Translator, http: HttpClient,
-                    endpoints: Endpoints) -> Tuple[List[AccountSource], Dict[str, UsageReader]]:
+                    endpoints: Endpoints, cache: JsonCache,
+                    ) -> Tuple[List[AccountSource], Dict[str, UsageReader]]:
     """Every account source, in menu order, and the usage reader of each provider. Codex and
     Antigravity are read through their own CLIs, so they appear only when installed."""
     sources = build_claude_sources(host, config, clock, tr)
     readers: Dict[str, UsageReader] = {
-        CLAUDE: UsageProbe(http, endpoints.api, PROBE_MODELS, MODEL_WINDOWS)}
+        CLAUDE: UsageProbe(http, endpoints.api, PROBE_MODELS, MODEL_WINDOWS, cache)}
     locator = CliLocator(host.home, host.env, host.os_name == WINDOWS)
     if CODEX not in config.providers_off:
         codex = locator.find("codex")
@@ -131,7 +132,7 @@ def build(host: Host, clock: Clock = None, http: HttpClient = None,
     config = UserConfig.load(host.conf_path, host.home)
     tr = build_translator(host, config)
     releases = ReleaseChecker(http, endpoints.github_api, REPO, cache, UPDATE_EVERY)
-    sources, readers = build_providers(host, config, clock, tr, http, endpoints)
+    sources, readers = build_providers(host, config, clock, tr, http, endpoints, cache)
     history = UsageHistory(host.cache_dir, clock)
     presenter = Presenter(clock, tr, VERSION, REPO_URL, config.warn, config.crit, MAX_IN_TITLE,
                           SHOW_SUPPORT, hidden=config.hidden, compact=config.compact,

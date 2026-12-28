@@ -91,6 +91,8 @@ class FakeIdentity:
     def detail(self, account):
         return "token" if not account.is_login else "login@x"
 
+    cached_detail = detail
+
 
 class FakeReleases:
     def __init__(self, tag):

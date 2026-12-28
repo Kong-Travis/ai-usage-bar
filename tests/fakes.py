@@ -60,6 +60,8 @@ class FakeServer:
         self.latest_tag = latest_tag
         self.plugin_code = plugin_code  # served as the raw plugin file at latest_tag
         self.requests: list[tuple[str, str, str]] = []  # (method, path, model or "")
+        self.answering = threading.Event()  # cleared: the Anthropic API takes requests and hangs
+        self.answering.set()
         server = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -70,12 +72,15 @@ class FakeServer:
                 return self.headers.get("Authorization", "")[len("Bearer "):]
 
             def _send(self, status, body=b"{}", headers=None):
-                self.send_response(status)
-                for k, v in (headers or {}).items():
-                    self.send_header(k, v)
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                try:
+                    self.send_response(status)
+                    for k, v in (headers or {}).items():
+                        self.send_header(k, v)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                except ConnectionError:
+                    pass  # the client gave up waiting
 
             def do_GET(self):
                 server.requests.append(("GET", self.path, ""))
@@ -91,6 +96,7 @@ class FakeServer:
                         self._send(200, json.dumps({"components": [
                             {"id": i, "status": s} for i, s in server.components.items()]}).encode())
                 elif self.path == "/api/oauth/profile":
+                    server.answering.wait()
                     plan = server.plans.get(self._token())
                     if plan and plan.email:
                         self._send(200, json.dumps({"account": {"email": plan.email}}).encode())
@@ -103,6 +109,7 @@ class FakeServer:
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
                 model = body.get("model", "")
                 server.requests.append(("POST", self.path, model))
+                server.answering.wait()
                 plan = server.plans.get(self._token())
                 if self.path != "/v1/messages" or plan is None:
                     self._send(401)
@@ -132,6 +139,7 @@ class FakeServer:
         return self
 
     def __exit__(self, *exc):
+        self.answering.set()
         self.httpd.shutdown()
         self.httpd.server_close()
 

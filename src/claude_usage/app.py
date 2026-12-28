@@ -118,8 +118,10 @@ class UsageApp:
               detail_of: Callable[[Account], str]) -> List[AccountRow]:
         def read(acc):
             usage, error = usage_of(acc)
-            # A provider that reports the email with the usage needs no profile lookup.
-            detail = usage.email if usage and usage.email else detail_of(acc)
+            # A provider that reports the email with the usage needs no profile lookup, and an
+            # API that just failed is not asked (and waited for) a second time.
+            detail = usage.email if usage and usage.email else (
+                self._identity.cached_detail if error else detail_of)(acc)
             return usage, error, detail
 
         taken: set = set()

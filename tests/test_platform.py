@@ -12,11 +12,13 @@ from unittest import mock
 
 from claude_usage import platform_setup
 from claude_usage.domain import ClaudeSession
-from claude_usage.infra import HttpResponse
+from claude_usage.infra import HttpResponse, UrllibHttpClient
 from claude_usage.platform_setup import (LINUX, MACOS, WINDOWS, Host, build, build_claude_sources,
                                          detect_os)
 from claude_usage.sources import (ConfTokenSource, CredentialsFileSource, EnvTokenSource, FallbackSource,
                                   KeychainSource, ShellTokenSource, UserConfig, keychain_service)
+
+from fakes import FakeServer, Plan
 
 P = "anthropic-ratelimit-unified-"
 
@@ -421,6 +423,57 @@ class MostRoomFlowTest(ClaudeDirsTest):
                           "claude (%s)" % keychain_service(work)[-8:]: work,
                           "claude (%s)" % keychain_service("/gone")[-8:]: ""})
         self.assertEqual(best.config_dir, work)
+
+
+class ApiOutageFlowTest(ClaudeDirsTest):
+    """The Claude API takes requests and never answers, then is back."""
+
+    class Impatient(UrllibHttpClient):
+        """Real requests with every timeout cut to a twentieth; records the full one."""
+
+        def __init__(self):
+            self.waits = []
+
+        def request(self, url, method="GET", headers=None, body=None, timeout=15):
+            if "/v1/messages" in url or "/profile" in url:
+                self.waits.append((url.rsplit("/", 1)[1], timeout))
+            return super().request(url, method, headers, body, timeout / 20)
+
+    def redraw(self):
+        """(bar title, whether it shows an error, what the redraw waited for at most)"""
+        self.http.waits.clear()
+        app = build(self.host(LINUX, self.env), http=self.http).app
+        menu = app.menu(force=True)  # force: as if the cached numbers were too old
+        texts = " / ".join(i.text for i in menu.items)
+        self.assertIn("C: claude - me@x.y", texts)  # the email stays
+        return menu.title, "Lỗi: " in texts, self.http.waits[:]
+
+    def test_redraws_stay_quick_and_the_first_one_after_the_outage_has_the_numbers(self):
+        self.write(".config/claude-usage.conf", "")
+        self.login(".claude", "LOGIN")
+        self.http = self.Impatient()
+        plan = Plan({"5h": (0.1, 3600), "7d": (0.2, 86400)}, email="me@x.y")
+        with FakeServer({"LOGIN": plan}) as server:
+            self.env = {"CLAUDE_USAGE_API": server.url, "CLAUDE_USAGE_GITHUB": server.url,
+                        "CLAUDE_USAGE_STATUS": server.url}
+            self.assertEqual(self.redraw(), ("C 10/20", False, [("messages", 20), ("profile", 15)]))
+            cache = os.path.join(self.home, ".cache", "claude-usage")
+            for name in os.listdir(cache):  # a day later the email is due for a check as well
+                os.utime(os.path.join(cache, name), (time.time() - 90000,) * 2)
+            server.answering.clear()
+            self.assertEqual(self.redraw(), ("C 10/20", True, [("messages", 20)]))
+            for _ in range(2):
+                self.assertEqual(self.redraw(), ("C 10/20", True, [("messages", 5)]))
+            # An API that is only slow gets the full wait again every five minutes.
+            os.utime(os.path.join(cache, "claude-no-answer.json"), (time.time() - 301,) * 2)
+            self.assertEqual(self.redraw(), ("C 10/20", True, [("messages", 20)]))
+            plan.windows["5h"] = (0.6, 3600)
+            server.answering.set()
+            self.assertEqual(self.redraw(), ("C 60/20", False, [("messages", 5), ("profile", 15)]))
+            self.assertEqual(self.redraw(), ("C 60/20", False, [("messages", 20)]))
+        # A refused connection costs no wait, so it shortens none.
+        for _ in range(2):
+            self.assertEqual(self.redraw(), ("C 60/20", True, [("messages", 20)]))
 
 
 class HistoryPaceFlowTest(ClaudeDirsTest):
