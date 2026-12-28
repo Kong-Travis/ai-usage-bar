@@ -903,11 +903,13 @@ def token_in_text(text: Optional[str]) -> Optional[str]:
     return m.group(0) if m else None
 
 
-def read_token_file(path: str) -> Optional[str]:
+def read_token_file(path: str, sole: bool = False) -> Optional[str]:
+    """The first token in a file. sole: only if the file holds no other one."""
     try:
-        return token_in_text(read_text(path))
+        text = read_text(path)
     except OSError:
         return None
+    return None if sole and len(set(TOKEN_RE.findall(text))) > 1 else token_in_text(text)
 
 
 class ShellScanner:
@@ -921,13 +923,12 @@ class ShellScanner:
         token = token_in_text(value)
         if token:
             return token
-        m = CAT_RE.search(value)
-        if m:
-            return read_token_file(expand_path(m.group(1), self.home))
-        m = GET_CONTENT_RE.search(value)
-        if m:
-            return read_token_file(expand_path(m.group(2), self.home))
-        return None
+        cat, get_content = CAT_RE.search(value), GET_CONTENT_RE.search(value)
+        if not cat and not get_content:
+            return None
+        path = cat.group(1) if cat else get_content.group(2)
+        # A pipe may pick any line of the file (grep, tail), so its token must be the only one.
+        return read_token_file(expand_path(path, self.home), sole="|" in value)
 
     def lines(self, path: str) -> List[str]:
         try:

@@ -60,6 +60,16 @@ class TokensFromShellFiles(ScanCase):
                 self.assertEqual(self.tokens("export CLAUDE_CODE_OAUTH_TOKEN=" + form % path),
                                  [("default", tok("F"))])
 
+    def test_a_pipe_that_picks_one_of_several_tokens_is_not_guessed(self):
+        self.write("toks", "home=%s\nwork=%s\n" % (tok("HOME"), tok("WORK")))
+        self.write("same", "%s\n%s\n" % (tok("ONE"), tok("ONE")))
+        for line in ("alias w='CLAUDE_CODE_OAUTH_TOKEN=$(cat ~/%s | grep work | cut -d= -f2) claude'",
+                     "alias w='CLAUDE_CODE_OAUTH_TOKEN=`cat ~/%s|tail -1` claude'",
+                     "function w { $env:CLAUDE_CODE_OAUTH_TOKEN = (gc ~/%s | Select-String work) }"):
+            with self.subTest(line=line):
+                self.assertEqual(self.tokens(line % "toks"), [])
+                self.assertEqual(self.tokens(line % "same"), [("w", tok("ONE"))])
+
     def test_cat_with_home_variable(self):
         self.write("t.txt", tok("HV"))
         got = self.tokens('export CLAUDE_CODE_OAUTH_TOKEN="$(cat $HOME/t.txt)"\n')
