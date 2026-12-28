@@ -147,6 +147,9 @@ class FakeChecker:
     def latest(self, fresh=False):
         return self.tag
 
+    def update_failed(self, error):
+        self.error = error
+
 
 GOOD = '#!/usr/bin/python3\nVERSION = "1.3.0"\nprint("new")\nif __name__ == "__main__":\n    pass\n'
 

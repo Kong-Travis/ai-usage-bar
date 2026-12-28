@@ -37,6 +37,7 @@ CATALOG: Dict[str, Dict[str, str]] = {
     "update_available": {VI: "Có bản mới {tag} (đang dùng v{version})",
                          EN: "New version {tag} (you have v{version})"},
     "update_now": {VI: "Cập nhật ngay", EN: "Update now"},
+    "update_failed": {VI: "Cập nhật không thành công: {error}", EN: "The update failed: {error}"},
     "view_changes": {VI: "Xem thay đổi", EN: "What's new"},
     "check_update": {VI: "Kiểm tra cập nhật", EN: "Check for updates"},
     "check_update_done": {VI: "Kiểm tra cập nhật (đã là bản mới nhất)",

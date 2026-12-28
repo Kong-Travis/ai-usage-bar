@@ -140,7 +140,8 @@ class UsageApp:
         troubles = {p: t for p, t in zip(providers, self._map(self._trouble, providers)) if t}
         return self._presenter.present(rows, tag if newer else None,
                                        up_to_date=tag is not None and not newer,
-                                       troubles=troubles)
+                                       troubles=troubles,
+                                       update_error=self._releases.update_error())
 
     def refresh(self) -> None:
         """Probe every account and ask their status pages now, ignoring the cache."""

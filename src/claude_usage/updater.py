@@ -6,6 +6,7 @@ import re
 from typing import Optional, Tuple
 
 from .infra import HttpClient, JsonCache
+from .usage import describe_error
 
 UPDATE_CACHE = "update"
 SHEBANG = "#!/usr/bin/python3"
@@ -48,6 +49,16 @@ class ReleaseChecker:
         self._cache.save(UPDATE_CACHE, {"tag": tag})
         return tag
 
+    def update_failed(self, error: str) -> None:
+        """Remember why installing the newest release failed, until the next check."""
+        cached = self._cache.load(UPDATE_CACHE)
+        self._cache.save(UPDATE_CACHE, dict(cached if isinstance(cached, dict) else {}, error=error))
+
+    def update_error(self) -> str:
+        """Why the last install failed, "" when none did since the last check."""
+        cached = self._cache.load(UPDATE_CACHE)
+        return str(cached.get("error") or "") if isinstance(cached, dict) else ""
+
 
 class SelfUpdater:
     """Replaces the plugin file with the one from the latest release, after sanity checks.
@@ -67,8 +78,17 @@ class SelfUpdater:
         self._target = target
 
     def update(self) -> bool:
-        """True when the file was replaced. Asks GitHub afresh: the user asked to update, and
-        a release published since the last check must not be missed."""
+        """True when the file was replaced. A failure is raised, and kept for the menu: under
+        SwiftBar nothing else would show it."""
+        try:
+            return self._install_latest()
+        except Exception as e:
+            self._checker.update_failed(describe_error(e))
+            raise
+
+    def _install_latest(self) -> bool:
+        """Asks GitHub afresh: the user asked to update, and a release published since the last
+        check must not be missed."""
         tag = self._checker.latest(fresh=True)
         if not tag or not is_newer(tag, self._version):
             return False

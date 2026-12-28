@@ -744,6 +744,7 @@ CATALOG: Dict[str, Dict[str, str]] = {
     "update_available": {VI: "Có bản mới {tag} (đang dùng v{version})",
                          EN: "New version {tag} (you have v{version})"},
     "update_now": {VI: "Cập nhật ngay", EN: "Update now"},
+    "update_failed": {VI: "Cập nhật không thành công: {error}", EN: "The update failed: {error}"},
     "view_changes": {VI: "Xem thay đổi", EN: "What's new"},
     "check_update": {VI: "Kiểm tra cập nhật", EN: "Check for updates"},
     "check_update_done": {VI: "Kiểm tra cập nhật (đã là bản mới nhất)",
@@ -1444,98 +1445,6 @@ class AccountRegistry:
         return result
 
 
-# ---------- claude_usage/updater.py ----------
-
-"""Release check and in-place self-update of the single-file plugin."""
-
-
-import os
-import re
-from typing import Optional, Tuple
-
-
-UPDATE_CACHE = "update"
-SHEBANG = "#!/usr/bin/python3"
-ENTRY_POINT = '\nif __name__ == "__main__":\n'  # the end of the file: a cut download lacks it
-
-
-def parse_version(v: str) -> Tuple[int, ...]:
-    return tuple(int(x) for x in re.findall(r"\d+", v)[:3])
-
-
-def is_newer(tag: Optional[str], version: str) -> bool:
-    return bool(tag) and parse_version(tag or "") > parse_version(version)
-
-
-class ReleaseChecker:
-    """The newest release tag, asking GitHub at most every max_age seconds. A check that failed
-    counts too, so an unreachable GitHub does not delay every redraw."""
-
-    def __init__(self, http: HttpClient, github_api: str, repo: str, cache: JsonCache,
-                 max_age: float):
-        self._http = http
-        self._url = "%s/repos/%s/releases/latest" % (github_api, repo)
-        self._cache = cache
-        self._max_age = max_age
-
-    def latest(self, fresh: bool = False) -> Optional[str]:
-        """fresh: ask GitHub even within max_age; the cached tag stays the fallback."""
-        cached = self._cache.load(UPDATE_CACHE)
-        known = cached.get("tag") if isinstance(cached, dict) else None
-        if not fresh and isinstance(cached, dict) and self._cache.age(UPDATE_CACHE) < self._max_age:
-            return known
-        try:
-            r = self._http.request(self._url, timeout=10,
-                                   headers={"Accept": "application/vnd.github+json"})
-            if r.status != 200:
-                raise RuntimeError("GitHub HTTP %d" % r.status)
-            tag = r.json()["tag_name"]
-        except Exception:
-            tag = known
-        self._cache.save(UPDATE_CACHE, {"tag": tag})
-        return tag
-
-
-class SelfUpdater:
-    """Replaces the plugin file with the one from the latest release, after sanity checks.
-
-    Releases from v1.2.x run the same checks on the file they download, so the file at
-    plugin_path_in_repo must stay a single self-contained script.
-    """
-
-    def __init__(self, http: HttpClient, checker: ReleaseChecker, github_raw: str, repo: str,
-                 plugin_path_in_repo: str, version: str, target: str):
-        self._http = http
-        self._checker = checker
-        self._raw = github_raw
-        self._repo = repo
-        self._path_in_repo = plugin_path_in_repo
-        self._version = version
-        self._target = target
-
-    def update(self) -> bool:
-        """True when the file was replaced. Asks GitHub afresh: the user asked to update, and
-        a release published since the last check must not be missed."""
-        tag = self._checker.latest(fresh=True)
-        if not tag or not is_newer(tag, self._version):
-            return False
-        url = "%s/%s/%s/%s" % (self._raw, self._repo, tag, self._path_in_repo)
-        r = self._http.request(url, timeout=30)
-        if r.status != 200:
-            raise RuntimeError("download HTTP %d" % r.status)
-        code = r.body.decode("utf-8")
-        want = 'VERSION = "%s"' % ".".join(str(n) for n in parse_version(tag))
-        if not code.startswith(SHEBANG) or want not in code or ENTRY_POINT not in code:
-            raise RuntimeError("downloaded plugin failed sanity check")
-        compile(code, "plugin", "exec")
-        tmp = self._target + ".new"
-        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-            f.write(code)
-        os.chmod(tmp, 0o755)
-        os.replace(tmp, self._target)
-        return True
-
-
 # ---------- claude_usage/usage.py ----------
 
 """Claude usage and profile data from the Anthropic API, and the provider-neutral caching
@@ -1817,6 +1726,117 @@ class IdentityService:
             return "token"
         cached: Optional[Dict[str, str]] = self._cache.load(account.cache_key + "-email")
         return cached.get("email", "") if isinstance(cached, dict) else ""
+
+
+# ---------- claude_usage/updater.py ----------
+
+"""Release check and in-place self-update of the single-file plugin."""
+
+
+import os
+import re
+from typing import Optional, Tuple
+
+
+UPDATE_CACHE = "update"
+SHEBANG = "#!/usr/bin/python3"
+ENTRY_POINT = '\nif __name__ == "__main__":\n'  # the end of the file: a cut download lacks it
+
+
+def parse_version(v: str) -> Tuple[int, ...]:
+    return tuple(int(x) for x in re.findall(r"\d+", v)[:3])
+
+
+def is_newer(tag: Optional[str], version: str) -> bool:
+    return bool(tag) and parse_version(tag or "") > parse_version(version)
+
+
+class ReleaseChecker:
+    """The newest release tag, asking GitHub at most every max_age seconds. A check that failed
+    counts too, so an unreachable GitHub does not delay every redraw."""
+
+    def __init__(self, http: HttpClient, github_api: str, repo: str, cache: JsonCache,
+                 max_age: float):
+        self._http = http
+        self._url = "%s/repos/%s/releases/latest" % (github_api, repo)
+        self._cache = cache
+        self._max_age = max_age
+
+    def latest(self, fresh: bool = False) -> Optional[str]:
+        """fresh: ask GitHub even within max_age; the cached tag stays the fallback."""
+        cached = self._cache.load(UPDATE_CACHE)
+        known = cached.get("tag") if isinstance(cached, dict) else None
+        if not fresh and isinstance(cached, dict) and self._cache.age(UPDATE_CACHE) < self._max_age:
+            return known
+        try:
+            r = self._http.request(self._url, timeout=10,
+                                   headers={"Accept": "application/vnd.github+json"})
+            if r.status != 200:
+                raise RuntimeError("GitHub HTTP %d" % r.status)
+            tag = r.json()["tag_name"]
+        except Exception:
+            tag = known
+        self._cache.save(UPDATE_CACHE, {"tag": tag})
+        return tag
+
+    def update_failed(self, error: str) -> None:
+        """Remember why installing the newest release failed, until the next check."""
+        cached = self._cache.load(UPDATE_CACHE)
+        self._cache.save(UPDATE_CACHE, dict(cached if isinstance(cached, dict) else {}, error=error))
+
+    def update_error(self) -> str:
+        """Why the last install failed, "" when none did since the last check."""
+        cached = self._cache.load(UPDATE_CACHE)
+        return str(cached.get("error") or "") if isinstance(cached, dict) else ""
+
+
+class SelfUpdater:
+    """Replaces the plugin file with the one from the latest release, after sanity checks.
+
+    Releases from v1.2.x run the same checks on the file they download, so the file at
+    plugin_path_in_repo must stay a single self-contained script.
+    """
+
+    def __init__(self, http: HttpClient, checker: ReleaseChecker, github_raw: str, repo: str,
+                 plugin_path_in_repo: str, version: str, target: str):
+        self._http = http
+        self._checker = checker
+        self._raw = github_raw
+        self._repo = repo
+        self._path_in_repo = plugin_path_in_repo
+        self._version = version
+        self._target = target
+
+    def update(self) -> bool:
+        """True when the file was replaced. A failure is raised, and kept for the menu: under
+        SwiftBar nothing else would show it."""
+        try:
+            return self._install_latest()
+        except Exception as e:
+            self._checker.update_failed(describe_error(e))
+            raise
+
+    def _install_latest(self) -> bool:
+        """Asks GitHub afresh: the user asked to update, and a release published since the last
+        check must not be missed."""
+        tag = self._checker.latest(fresh=True)
+        if not tag or not is_newer(tag, self._version):
+            return False
+        url = "%s/%s/%s/%s" % (self._raw, self._repo, tag, self._path_in_repo)
+        r = self._http.request(url, timeout=30)
+        if r.status != 200:
+            raise RuntimeError("download HTTP %d" % r.status)
+        code = r.body.decode("utf-8")
+        want = 'VERSION = "%s"' % ".".join(str(n) for n in parse_version(tag))
+        if not code.startswith(SHEBANG) or want not in code or ENTRY_POINT not in code:
+            raise RuntimeError("downloaded plugin failed sanity check")
+        compile(code, "plugin", "exec")
+        tmp = self._target + ".new"
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.write(code)
+        os.chmod(tmp, 0o755)
+        os.replace(tmp, self._target)
+        return True
 
 
 # ---------- claude_usage/pace.py ----------
@@ -2120,13 +2140,16 @@ class Presenter:
             text += self._tr("reset_suffix", left=self.time_left(w.reset))
         return "%s  %s" % (title_token(r, now), text)
 
-    def update_items(self, tag: Optional[str]) -> List[MenuItem]:
+    def update_items(self, tag: Optional[str], error: str = "") -> List[MenuItem]:
+        """error: why the last "Update now" failed, "" when it did not."""
         if not tag:
             return []
         tr = self._tr
+        failed = [MenuItem(tr("update_failed", error=error), color=GRAY, size=11)] if error else []
         return [
             MenuItem(tr("update_available", tag=tag, version=self._version), color=GREEN),
             MenuItem(tr("update_now"), action=Action(UPDATE)),
+            *failed,
             MenuItem(tr("view_changes"), action=Action(OPEN, "%s/releases/tag/%s" % (self._repo_url, tag))),
             SEPARATOR,
         ]
@@ -2153,12 +2176,13 @@ class Presenter:
 
     def present(self, rows: Sequence[AccountRow], new_tag: Optional[str],
                 up_to_date: bool = False,
-                troubles: Mapping[str, ServiceTrouble] = {}) -> Menu:
+                troubles: Mapping[str, ServiceTrouble] = {}, update_error: str = "") -> Menu:
         """new_tag: the newer release to offer, or None. up_to_date: the last release check
         found nothing newer (False when it could not tell). troubles: provider -> what its
-        status page reports, only for providers in trouble."""
+        status page reports, only for providers in trouble. update_error: why installing
+        new_tag failed, "" when it did not."""
         tr = self._tr
-        update = self.update_items(new_tag)
+        update = self.update_items(new_tag, update_error)
         if not rows:
             return Menu(TITLE_BRAND + " ?", None, bool(new_tag), None, tuple(update + [
                 MenuItem(tr("no_accounts")),
@@ -2429,7 +2453,8 @@ class UsageApp:
         troubles = {p: t for p, t in zip(providers, self._map(self._trouble, providers)) if t}
         return self._presenter.present(rows, tag if newer else None,
                                        up_to_date=tag is not None and not newer,
-                                       troubles=troubles)
+                                       troubles=troubles,
+                                       update_error=self._releases.update_error())
 
     def refresh(self) -> None:
         """Probe every account and ask their status pages now, ignoring the cache."""
@@ -3859,7 +3884,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     host = Host.current()
     if args == ["--update"]:
-        build(host).updater.update()
+        try:
+            build(host).updater.update()
+        except Exception as e:
+            print(describe_error(e), file=sys.stderr)
+            # SwiftBar redraws the menu, which now says why, only after an action that exits 0.
+            return 0 if "SWIFTBAR_PLUGIN_PATH" in host.env else 1
     elif args == ["--check-update"]:
         build(host).app.newer_release(fresh=True)
     elif args == ["--force"]:

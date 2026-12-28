@@ -7,10 +7,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 import unittest
 
-from fakes import FakeHome, FakeServer, Plan, claude_usage, run_plugin, tok
+from fakes import BUNDLE, FakeHome, FakeServer, Plan, claude_usage, run_plugin, tok
 
 GOLDEN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "golden")
 HOUR, DAY = 3600, 86400
@@ -364,6 +365,35 @@ class CheckForUpdates(unittest.TestCase):
         _, after = self.run_with_cached_tag("v0.0.2", cached="v9.9.9")
         self.assertIn("Check for updates (up to date) |", after)
         self.assertNotIn("New version", after)
+
+
+class UpdateNow(unittest.TestCase):
+    """The menu's Update now under SwiftBar, which drops stderr and redraws only after exit 0."""
+
+    def test_a_failure_shows_in_the_menu_until_an_update_works(self):
+        with open(BUNDLE, encoding="utf-8") as f:
+            code = f.read()
+        with FakeHome() as home:
+            home.write(".config/claude-usage.conf", CONF_NO_KEYCHAIN + "language = en\nw = ~/t/w\n")
+            home.write("t/w", tok("W"))
+            plugin = home.write("claude-usage.1m.py", code)
+            plans = {tok("W"): Plan({"5h": (0.1, HOUR), "7d": (0.2, DAY)})}
+            with FakeServer(plans, latest_tag="v9.9.9") as server:
+                def run(*args):
+                    return run_plugin(home, server, *args, plugin=plugin, extra_env={
+                        "CLAUDE_USAGE_GITHUB_RAW": server.url, "SWIFTBAR_PLUGIN_PATH": plugin})
+
+                self.assertNotIn("failed", run())
+                run("--update")
+                self.assertIn("The update failed: RuntimeError: download HTTP 404 | color=gray size=11\n",
+                              run())
+                server.plugin_code = re.sub(r'(?m)^VERSION = ".*"$', 'VERSION = "9.9.9"', code)
+                run("--update")
+                menu = run()
+            self.assertNotIn("failed", menu)
+            self.assertNotIn("New version", menu)
+            with open(plugin, encoding="utf-8") as f:
+                self.assertEqual(f.read(), server.plugin_code)
 
 
 class NoFiveHourLimit(unittest.TestCase):

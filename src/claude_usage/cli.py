@@ -14,7 +14,7 @@ from .platform_setup import LINUX, MACOS, WINDOWS, Host, build
 from .report import format_report, weekly_report
 from .sources import COLORS_KEY, COMPACT_KEY, set_account_hidden, set_conf_value
 from .tray import TrayBackend, TrayController, TrayNotifier, relaunch
-from .usage import session_windows
+from .usage import describe_error, session_windows
 from .view import COLORS, COMPACT, HIDE_ACCOUNT, LANGUAGE, SHOW_ACCOUNT, Action
 from .xbar import ARGOS, SETTING_FLAGS, SWIFTBAR, XbarRenderer
 
@@ -137,7 +137,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     host = Host.current()
     if args == ["--update"]:
-        build(host).updater.update()
+        try:
+            build(host).updater.update()
+        except Exception as e:
+            print(describe_error(e), file=sys.stderr)
+            # SwiftBar redraws the menu, which now says why, only after an action that exits 0.
+            return 0 if "SWIFTBAR_PLUGIN_PATH" in host.env else 1
     elif args == ["--check-update"]:
         build(host).app.newer_release(fresh=True)
     elif args == ["--force"]:

@@ -102,12 +102,15 @@ class FakeReleases:
         self.fresh = fresh
         return self.tag
 
+    def update_error(self):
+        return ""
+
 
 class FakePresenter:
     def __init__(self):
         self.calls = []
 
-    def present(self, rows, tag, up_to_date=False, troubles=None):
+    def present(self, rows, tag, up_to_date=False, troubles=None, update_error=""):
         self.calls.append((list(rows), tag, up_to_date))
         return "MENU"
 

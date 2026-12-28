@@ -176,13 +176,16 @@ class Presenter:
             text += self._tr("reset_suffix", left=self.time_left(w.reset))
         return "%s  %s" % (title_token(r, now), text)
 
-    def update_items(self, tag: Optional[str]) -> List[MenuItem]:
+    def update_items(self, tag: Optional[str], error: str = "") -> List[MenuItem]:
+        """error: why the last "Update now" failed, "" when it did not."""
         if not tag:
             return []
         tr = self._tr
+        failed = [MenuItem(tr("update_failed", error=error), color=GRAY, size=11)] if error else []
         return [
             MenuItem(tr("update_available", tag=tag, version=self._version), color=GREEN),
             MenuItem(tr("update_now"), action=Action(UPDATE)),
+            *failed,
             MenuItem(tr("view_changes"), action=Action(OPEN, "%s/releases/tag/%s" % (self._repo_url, tag))),
             SEPARATOR,
         ]
@@ -209,12 +212,13 @@ class Presenter:
 
     def present(self, rows: Sequence[AccountRow], new_tag: Optional[str],
                 up_to_date: bool = False,
-                troubles: Mapping[str, ServiceTrouble] = {}) -> Menu:
+                troubles: Mapping[str, ServiceTrouble] = {}, update_error: str = "") -> Menu:
         """new_tag: the newer release to offer, or None. up_to_date: the last release check
         found nothing newer (False when it could not tell). troubles: provider -> what its
-        status page reports, only for providers in trouble."""
+        status page reports, only for providers in trouble. update_error: why installing
+        new_tag failed, "" when it did not."""
         tr = self._tr
-        update = self.update_items(new_tag)
+        update = self.update_items(new_tag, update_error)
         if not rows:
             return Menu(TITLE_BRAND + " ?", None, bool(new_tag), None, tuple(update + [
                 MenuItem(tr("no_accounts")),
