@@ -703,11 +703,11 @@ class LastWeekFlowTest(ClaudeDirsTest):
         host = self.host(LINUX)
         key = build(host, clock=clock, http=http).app.cached_rows()[0].key
         now = int(clock.now())
-        # Two days ago, every 3 minutes for 3 hours; at 100% for the last hour, then nothing.
+        # Two days ago, every 3 minutes for 2.9 hours; at 100% for the last hour, then nothing.
         self.write(".cache/claude-usage/history.jsonl", "".join(
             json.dumps({"t": now - 2 * 86400 + i * 180, "key": key, "kind": "5h", "name": "",
                         "pct": min(100, 60 + i), "reset": now - 2 * 86400 + 3 * 3600}) + "\n"
-            for i in range(60)))
+            for i in range(2, 60)))
 
         def lines(http):
             return [i.text for i in build(host, clock=clock, http=http).app.menu().items

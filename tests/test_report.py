@@ -38,6 +38,18 @@ class ReportTest(unittest.TestCase):
         stats = period_stats(readings, NOW - DAY, NOW + 1)
         self.assertAlmostEqual(stats.hours_at_limit, 120 / 3600)
 
+    def test_time_that_crosses_the_start_of_the_week_is_split_between_the_weeks(self):
+        # At 100% from 5 minutes before the boundary to 10 minutes after it.
+        start = NOW - 7 * DAY
+        records = [rec(7 * DAY + 300, 100.0, reset=NOW), rec(7 * DAY - 600, 20.0, reset=NOW)]
+        (row,) = weekly_report(records, NOW)
+        self.assertEqual((row.week_before.peak, row.this_week.peak), (100.0, 100.0))
+        self.assertAlmostEqual(row.week_before.hours_at_limit, 300 / 3600)
+        self.assertAlmostEqual(row.this_week.hours_at_limit, 600 / 3600)
+        self.assertAlmostEqual(row.this_week.hours_measured, (600 + 900) / 3600)
+        # One that ends before the week starts is not part of it.
+        self.assertIsNone(period_stats([(start - 1000, 100.0, NOW)], start, NOW))
+
     def test_a_reading_from_a_period_already_over_does_not_count(self):
         # The provider still answers with the old week two minutes after its reset.
         readings = [(NOW - 600, 100.0, NOW - 720), (NOW - 300, 1.0, NOW + 7 * DAY)]

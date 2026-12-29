@@ -341,7 +341,7 @@ class Presenter:
                       pct="%d" % round(max(s.peak, now.get((x.kind, x.name), 0))))
             hours = "%.1f" % s.hours_at_limit
             parts.append(text if hours == "0.0" else tr("last_week_at_limit", limit=text, hours=hours))
-        return MenuItem(tr("last_week", measured="%d" % measured, hours=REPORT_WEEK_HOURS,
+        return MenuItem(tr("last_week", measured="%d" % round(measured), hours=REPORT_WEEK_HOURS,
                            limits=", ".join(parts)), color=GRAY, size=11)
 
     def account_items(self, r: AccountRow, last_week: Sequence[LimitReport] = ()) -> List[MenuItem]:

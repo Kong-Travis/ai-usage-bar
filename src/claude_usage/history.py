@@ -19,6 +19,7 @@ import json
 import os
 import threading
 import time
+from contextlib import suppress
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from .domain import SAME_PERIOD_SECONDS, Clock, Usage, Window
@@ -149,6 +150,9 @@ def history_append(path: str, lines: List[str]) -> None:
         if os.name != "nt":
             for line in lines:
                 os.write(fd, line.encode("utf-8"))
+            if os.fstat(fd).st_mode & 0o077:  # the trim of an earlier version left it 0644
+                with suppress(OSError):  # another owner, or a disk without file modes
+                    os.fchmod(fd, 0o600)
             return
         import msvcrt  # Windows only
         os.lseek(fd, HISTORY_LOCK_OFFSET, os.SEEK_SET)

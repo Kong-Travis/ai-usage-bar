@@ -40,21 +40,25 @@ Reading = Tuple[int, float, int]  # (t, pct, reset), as in history.py
 
 
 def period_stats(readings: Sequence[Reading], start: float, end: float) -> Optional[PeriodStats]:
-    """Stats of the readings (oldest first) with start <= t < end; None when there are none.
-    One taken after its own reset is left out: it is about a period that was over. Each reading covers the time to the next one, capped at REPORT_MAX_GAP_SECONDS and cut at
-    the period's end and at the reset of its limit (the percentage starts over there)."""
+    """Stats of the readings (oldest first) that say something about start <= time < end; None
+    when none does. Each reading covers the time to the next one, capped at
+    REPORT_MAX_GAP_SECONDS and cut at the period and at the reset of its limit (the percentage
+    starts over there). One taken before the start counts for its time after it. One taken
+    after its own reset is left out: it is about a period that was over."""
     weighted, covered, at_limit = 0.0, 0.0, 0.0
     known = []
     for i, (t, pct, reset) in enumerate(readings):
-        if not start <= t < end or 0 < reset <= t:
+        if t >= end or 0 < reset <= t:
             continue
-        known.append(pct)
         until = min(end, t + REPORT_MAX_GAP_SECONDS)
         if i + 1 < len(readings):
             until = min(until, readings[i + 1][0])
         if reset:
             until = min(until, reset)
-        seconds = max(0.0, until - t)
+        if t < start and until <= start:
+            continue
+        known.append(pct)
+        seconds = max(0.0, until - max(t, start))
         weighted += pct * seconds
         covered += seconds
         if pct >= AT_LIMIT_PCT:

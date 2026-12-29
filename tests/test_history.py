@@ -111,6 +111,14 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual([r["key"] for r in self.lines()].count("old"), 0)
         self.assertEqual(len(self.lines()), 12 * 2)
 
+    @unittest.skipIf(os.name == "nt", "POSIX file modes")
+    def test_a_history_others_can_read_becomes_private_with_the_next_check(self):
+        self.history.record("k1", usage(1.0, T0 + 3600))
+        os.chmod(self.history.path, 0o644)  # as the trim of an earlier version left it
+        self.history.record("k1", usage(2.0, T0 + 3600))
+        self.assertEqual(os.stat(self.history.path).st_mode & 0o777, 0o600)
+        self.assertEqual(len(self.lines()), 4)
+
     def test_the_daily_trim_keeps_two_weeks_even_of_a_big_file(self):
         for day in range(18):
             self.clock.t = T0 + day * DAY
