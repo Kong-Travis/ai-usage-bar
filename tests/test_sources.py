@@ -154,6 +154,15 @@ class UserConfigTest(TempHome):
                 cfg = self.load(text)
                 self.assertEqual((cfg.warn, cfg.crit), (UserConfig().warn, UserConfig().crit))
 
+    def test_one_threshold_alone_counts_and_the_other_gives_way(self):
+        for text, want in (("crit = 60\n", (40, 60)), ("warn = 95\n", (95, 100)),
+                           ("crit = 80\n", (70, 80)), ("warn = 50\n", (50, 90)),
+                           ("crit = 5\n", (1, 5)), ("crit = 1\n", (70, 90)),
+                           ("warn = 100\n", (70, 90))):
+            with self.subTest(text=text):
+                cfg = self.load(text)
+                self.assertEqual((cfg.warn, cfg.crit), want)
+
     def test_a_provider_name_with_a_path_is_still_a_claude_token_file(self):
         cfg = self.load("codex = ~/t/codex.txt\n")
         self.assertEqual(cfg.token_files, (("codex", self.home + "/t/codex.txt"),))

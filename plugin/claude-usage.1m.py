@@ -1061,6 +1061,11 @@ class UserConfig:
             elif val:
                 token_files.append((key, expand_path(val, home)))
         cfg = cls(tuple(token_files), providers_off=tuple(off), **fields)
+        # One threshold alone counts: the other keeps its usual distance when they would meet.
+        if cfg.warn >= cfg.crit and "warn" not in fields:
+            cfg = replace(cfg, warn=max(1, cfg.crit - (CRIT_PCT - WARN_PCT)))
+        elif cfg.warn >= cfg.crit and "crit" not in fields:
+            cfg = replace(cfg, crit=min(100, cfg.warn + (CRIT_PCT - WARN_PCT)))
         if cfg.warn >= cfg.crit:  # a mistyped pair falls back to the defaults
             cfg = replace(cfg, warn=WARN_PCT, crit=CRIT_PCT)
         return cfg
