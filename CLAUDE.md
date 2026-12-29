@@ -133,3 +133,6 @@ read 2026-12-29:
 |---|---|
 | A failed Codex or Antigravity check stands for 3 minutes; Refresh now asks at once. A failed Claude check is still tried by every redraw | Starting the tool takes seconds (5 s for an account Antigravity refuses, 22 s for a Codex that hangs) and every redraw and settings click waited for it. A Claude check is one quick request |
 | `--statusline --session` shows the limit that runs out first, with the menu's warning | Claude-Usage-Tracker shows the pace there; this line only named the most used limit |
+| The weekly summary (`--report`, one gray line per account in the menu) says how many hours were measured | It showed "0.0 hours at 100%" for a week with 23 minutes of readings |
+
+The gray line is not yet checked in a real SwiftBar dropdown: take that screenshot before the next release.

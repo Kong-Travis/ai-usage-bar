@@ -343,12 +343,14 @@ class PerTokenHttp(FakeHttp):
     def __init__(self, clock, five_by_token):
         super().__init__(clock)
         self.five = five_by_token
+        self.weekly = "0.2"
 
     def request(self, url, method="GET", headers=None, body=None, timeout=15):
         r = super().request(url, method, headers, body, timeout)
         if url.endswith("/v1/messages"):
             token = (headers or {}).get("Authorization", "")[len("Bearer "):]
             r.headers[P + "5h-utilization"] = str(self.five[token])
+            r.headers[P + "7d-utilization"] = self.weekly
         return r
 
 
@@ -687,6 +689,41 @@ class HistoryPaceFlowTest(ClaudeDirsTest):
         csv_rows = services.history.csv(services.app.labels()).splitlines()
         self.assertEqual(len(csv_rows), 1 + 2 + 2 * 2)  # header, the two written, two probes x 2
         self.assertTrue(all(",ci," in r for r in csv_rows[1:]))
+
+
+class LastWeekFlowTest(ClaudeDirsTest):
+    """The last 7 days, from the history to the menu line and --report."""
+
+    def test_the_menu_sums_up_what_was_measured_and_reads_the_history_once_an_hour(self):
+        self.write(".config/claude-usage.conf", "keychain = off\nci = ~/t.txt\nnew = ~/n.txt\n")
+        self.write("t.txt", tok("CI"))
+        self.write("n.txt", tok("NEW"))
+        clock = FakeClock()
+        http = PerTokenHttp(clock, {tok("CI"): "0.5", tok("NEW"): "0.1"})
+        host = self.host(LINUX)
+        key = build(host, clock=clock, http=http).app.cached_rows()[0].key
+        now = int(clock.now())
+        # Two days ago, every 3 minutes for 3 hours; at 100% for the last hour, then nothing.
+        self.write(".cache/claude-usage/history.jsonl", "".join(
+            json.dumps({"t": now - 2 * 86400 + i * 180, "key": key, "kind": "5h", "name": "",
+                        "pct": min(100, 60 + i), "reset": now - 2 * 86400 + 3 * 3600}) + "\n"
+            for i in range(60)))
+
+        def lines(http):
+            return [i.text for i in build(host, clock=clock, http=http).app.menu().items
+                    if i.text.startswith("7 ngày qua")]
+
+        # 100% from i = 40 to the reset: 20 * 3 minutes. The account without history has no line.
+        want = ["7 ngày qua (đo được 3/168 giờ), cao nhất: 5 giờ: 100% (1.0 giờ ở 100%), Tuần: 20%"]
+        self.assertEqual(lines(http), want)
+        with mock.patch.object(platform_setup.UsageHistory, "records", side_effect=AssertionError):
+            self.assertEqual(lines(http), want)
+        # A reading newer than the summary: the peak is never below the line above it.
+        clock.t += 200
+        http.weekly = "0.45"  # past the 3 minutes between checks
+        self.assertEqual(lines(http), [want[0].replace("20%", "45%")])
+        self.write(".cache/claude-usage/last-week.json", '[["another", "shape"]]')
+        self.assertEqual(lines(http), [want[0].replace("20%", "45%")])
 
 
 if __name__ == "__main__":

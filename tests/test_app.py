@@ -103,7 +103,7 @@ class FakePresenter:
     def __init__(self):
         self.calls = []
 
-    def present(self, rows, tag, up_to_date=False, troubles=None, update_error=""):
+    def present(self, rows, tag, up_to_date=False, troubles=None, update_error="", last_week=None):
         self.calls.append((list(rows), tag, up_to_date))
         return "MENU"
 

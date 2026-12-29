@@ -7,10 +7,11 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from functools import partial
-from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple, TypeVar
+from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, TypeVar
 
 from .domain import (NO_LOGIN, Account, AccountRow, ClaudeSession, Clock, ServiceTrouble, Usage,
                      Window)
+from .report import LimitReport
 from .sources import AccountRegistry
 from .updater import ReleaseChecker, is_newer
 from .usage import UsageService, with_session_windows
@@ -57,12 +58,15 @@ class UsageApp:
                  releases: ReleaseChecker, presenter: Presenter, run_log: RunLog, version: str,
                  mapper: Callable[[Callable, Iterable], List] = map_parallel,
                  alerts: Callable[[Sequence[AccountRow]], None] = lambda rows: None,
-                 trouble: Callable[..., Optional[ServiceTrouble]] = lambda provider, force=False: None):
+                 trouble: Callable[..., Optional[ServiceTrouble]] = lambda provider, force=False: None,
+                 last_week: Callable[[], Mapping[str, Sequence[LimitReport]]] = dict):
         """alerts: shown the fresh rows of every menu, to notify when a limit gets close.
-        trouble: provider -> what its status page reports (ServiceStatus.trouble)."""
+        trouble: provider -> what its status page reports (ServiceStatus.trouble).
+        last_week: the last 7 days of each account (LastWeek.by_account), asked after the probes."""
         self._map = mapper
         self._alerts = alerts
         self._trouble = trouble
+        self._last_week = last_week
         self._registry = registry
         self._usage = usage
         self._releases = releases
@@ -135,7 +139,8 @@ class UsageApp:
         return self._presenter.present(rows, tag if newer else None,
                                        up_to_date=tag is not None and not newer,
                                        troubles=troubles,
-                                       update_error=self._releases.update_error())
+                                       update_error=self._releases.update_error(),
+                                       last_week=self._last_week() if rows else {})
 
     def refresh(self) -> None:
         """Probe every account and ask their status pages now, ignoring the cache."""

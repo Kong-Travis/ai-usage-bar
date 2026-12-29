@@ -9,6 +9,7 @@ from .domain import (AGY, CLAUDE, CODEX, FIVE_HOUR, PROVIDER_NAMES, PROVIDERS, S
                      AccountRow, Clock, ServiceTrouble, Window)
 from .i18n import EN, VI, Translator
 from .pace import Pace, most_room, project_pace
+from .report import REPORT_WEEK_HOURS, LimitReport
 
 REFRESH, UPDATE, OPEN, QUIT, LANGUAGE = "refresh", "update", "open", "quit", "language"
 CHECK_UPDATE = "check_update"  # ask GitHub for the latest release now, then redraw
@@ -223,11 +224,12 @@ class Presenter:
 
     def present(self, rows: Sequence[AccountRow], new_tag: Optional[str],
                 up_to_date: bool = False,
-                troubles: Mapping[str, ServiceTrouble] = {}, update_error: str = "") -> Menu:
+                troubles: Mapping[str, ServiceTrouble] = {}, update_error: str = "",
+                last_week: Mapping[str, Sequence[LimitReport]] = {}) -> Menu:
         """new_tag: the newer release to offer, or None. up_to_date: the last release check
         found nothing newer (False when it could not tell). troubles: provider -> what its
         status page reports, only for providers in trouble. update_error: why installing
-        new_tag failed, "" when it did not."""
+        new_tag failed, "" when it did not. last_week: cache key -> the account's last 7 days."""
         tr = self._tr
         update = self.update_items(new_tag, update_error)
         if not rows:
@@ -261,7 +263,7 @@ class Presenter:
                                       icon=provider))
                 if provider in troubles:
                     items.append(self.trouble_item(troubles[provider]))
-            items += self.account_items(r)
+            items += self.account_items(r, last_week.get(r.key, ()))
         best = self.most_room(rows) if sum(r.provider == CLAUDE for r in rows) > 1 else None
         if best:
             items.append(MenuItem(tr("most_room", account="%s %s" % (best.short, best.label)),
@@ -323,7 +325,26 @@ class Presenter:
                         color=CRIT_COLOR if t.status == SERVICE_TROUBLES[0] else WARN_COLOR,
                         icon=WARNING_ICON, action=Action(OPEN, t.url))
 
-    def account_items(self, r: AccountRow) -> List[MenuItem]:
+    def last_week_item(self, r: AccountRow, limits: Sequence[LimitReport]) -> Optional[MenuItem]:
+        """The peak of each limit and the hours at 100% over the last 7 days, and how much of
+        them was measured. None below an hour: it would only repeat the lines above."""
+        weeks = [(x, x.this_week) for x in limits if x.this_week]
+        measured = max((s.hours_measured for _, s in weeks), default=0)
+        if measured < 1:
+            return None
+        tr = self._tr
+        # The summary may be older than the reading above it, and a peak is never below that one.
+        now = {(w.kind, w.name): w.pct or 0 for w in r.usage.known(self._clock.now())} if r.usage else {}
+        parts = []
+        for x, s in weeks:
+            text = tr("model_line", name=self.window_name(Window(x.kind, None, name=x.name)),
+                      pct="%d" % round(max(s.peak, now.get((x.kind, x.name), 0))))
+            hours = "%.1f" % s.hours_at_limit
+            parts.append(text if hours == "0.0" else tr("last_week_at_limit", limit=text, hours=hours))
+        return MenuItem(tr("last_week", measured="%d" % measured, hours=REPORT_WEEK_HOURS,
+                           limits=", ".join(parts)), color=GRAY, size=11)
+
+    def account_items(self, r: AccountRow, last_week: Sequence[LimitReport] = ()) -> List[MenuItem]:
         u = r.usage
         head = "%s: %s" % (r.short, r.label)
         if r.detail:
@@ -354,6 +375,9 @@ class Presenter:
                 items.append(MenuItem(tr("stale_data"), color=GRAY, size=11))
         if r.error:
             items.append(MenuItem(tr("error_line", error=r.error), color=GRAY, size=11))
+        week = self.last_week_item(r, last_week)
+        if week:
+            items.append(week)
         shown = r.label not in self._hidden
         items.append(MenuItem(tr("show_in_bar"), checked=shown,
                               action=Action(HIDE_ACCOUNT if shown else SHOW_ACCOUNT, value=r.label)))

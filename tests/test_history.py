@@ -106,6 +106,8 @@ class HistoryTest(unittest.TestCase):
         with mock.patch.object(history_module.os, "replace", wraps=os.replace) as replace:
             map_parallel(lambda i: self.history.record("k%d" % i, usage(1.0, T0 + 3600)), range(12))
         self.assertEqual(replace.call_count, 1)
+        if os.name != "nt":  # the rewritten file stays private
+            self.assertEqual(os.stat(self.history.path).st_mode & 0o777, 0o600)
         self.assertEqual([r["key"] for r in self.lines()].count("old"), 0)
         self.assertEqual(len(self.lines()), 12 * 2)
 

@@ -1,7 +1,7 @@
 """Local usage history: every probe's numbers, one JSON line per limit, in
-~/.cache/claude-usage/history.jsonl. It gives pace the recent rate (pace.recent_rate) and
---history its CSV and --report its numbers. Best effort throughout: history that cannot be read or written never
-breaks the menu.
+~/.cache/claude-usage/history.jsonl. It gives pace the recent rate (pace.recent_rate),
+--history its CSV, and --report and the menu's last 7 days their numbers. Best effort
+throughout: history that cannot be read or written never breaks the menu.
 
 Several processes write at once (SwiftBar's run every minute, the tray, --force), so each
 line goes out in one os.write on an O_APPEND descriptor, which POSIX never interleaves.
@@ -130,7 +130,8 @@ class UsageHistory:
         # Per thread too: the tray builds a new UsageHistory for each redraw and refresh.
         tmp = "%s.%d.%d.tmp" % (self.path, os.getpid(), threading.get_ident())
         try:
-            with open(tmp, "wb") as f:
+            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
+            with os.fdopen(os.open(tmp, flags, 0o600), "wb") as f:  # private, as history_append
                 f.writelines(kept)
             os.replace(tmp, self.path)
         except OSError:

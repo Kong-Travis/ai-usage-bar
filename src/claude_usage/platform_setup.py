@@ -8,7 +8,7 @@ from typing import Dict, List, Mapping, Tuple
 
 from .app import RunLog, UsageApp
 from .config import (CLAUDE_STATUS_COMPONENTS, CLAUDE_STATUS_URL, CODEX_STATUS_COMPONENTS,
-                     CODEX_STATUS_URL, EMAIL_EVERY, MAX_IN_TITLE, MODEL_WINDOWS,
+                     CODEX_STATUS_URL, EMAIL_EVERY, LAST_WEEK_EVERY, MAX_IN_TITLE, MODEL_WINDOWS,
                      PLUGIN_PATH_IN_REPO, PROBE_EVERY, PROBE_MODELS, REPO, REPO_URL, SHOW_SUPPORT,
                      STATUS_EVERY, UPDATE_EVERY, VERSION, Endpoints)
 from .antigravity import AgyReader, AgySource
@@ -18,6 +18,7 @@ from .history import UsageHistory
 from .i18n import Translator, normalize_language
 from .infra import CliLocator, HttpClient, JsonCache, UrllibHttpClient
 from .notify import LimitAlerts, Notifier, NullNotifier
+from .report import LastWeek
 from .scan import ShellScanner
 from .sources import (POSIX_RC_FILES, WINDOWS_RC_FILES, AccountRegistry, ConfigDirFinder,
                       ConfTokenSource, CredentialsFileSource, EnvTokenSource, FallbackSource, Keychain,
@@ -157,6 +158,7 @@ def build(host: Host, clock: Clock = None, http: HttpClient = None,
         # No alerts for an account the user took out of the bar.
         alerts=lambda rows: alerts.check([r for r in rows if r.label not in config.hidden]),
         trouble=status.trouble,
+        last_week=LastWeek(history.records, cache, clock, LAST_WEEK_EVERY).by_account,
     )
     updater = SelfUpdater(http, releases, endpoints.github_raw, REPO, PLUGIN_PATH_IN_REPO, VERSION,
                           host.self_path)

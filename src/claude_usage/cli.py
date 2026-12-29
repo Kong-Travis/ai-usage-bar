@@ -36,8 +36,9 @@ USAGE = """usage: claude-usage [--force | --statusline [--session] | --json | --
   --best          print the config folder of the Claude account with the most room left
                   (the menu's suggestion), from the cache; exit 1 when it has none (a token)
   --history       print the recorded history of every probe as CSV (kept about 15 days)
-  --report        print a weekly table per account and limit: peak, average and hours at 100%
-                  for the last 7 days and the 7 days before, from the recorded history
+  --report        print a weekly table per account and limit: peak, average, hours at 100% and
+                  hours measured, for the last 7 days and the 7 days before, from the
+                  recorded history
   --update        install the latest release over this file
   --check-update  ask GitHub for the latest release now (the menu then offers it)
   --tray          run as a tray icon (Windows, Linux desktops without Argos)
@@ -164,7 +165,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     elif args == ["--report"]:
         services = build(host)
         rows = weekly_report(services.history.records(), time.time())
-        write_utf8(format_report(rows, services.app.labels(), services.tr,
+        labels = {r.key: r.label for r in services.app.cached_rows()}  # the menu's accounts
+        write_utf8(format_report(rows, labels, services.tr,
                                  services.presenter.window_name))
     elif args == ["--tray"]:
         run_tray(host)

@@ -92,6 +92,14 @@ CATALOG: Dict[str, Dict[str, str]] = {
     "report_peak": {VI: "Đỉnh", EN: "Peak"},
     "report_avg": {VI: "TB", EN: "Avg"},
     "report_hours": {VI: "Giờ 100%", EN: "Hours at 100%"},
+    "report_measured": {VI: "Giờ có số đo", EN: "Hours measured"},
+    "report_measured_note": {
+        VI: "Giờ có số đo: phần của {hours} giờ trong tuần có số liệu. Phần còn lại không rõ, không phải 0%.",
+        EN: "Hours measured: the part of the week's {hours} hours with readings. The rest is unknown, not 0%."},
+    # The menu's line per account. {limits}: "5 giờ: 100% (2.5 giờ ở 100%), Tuần: 43%".
+    "last_week": {VI: "7 ngày qua (đo được {measured}/{hours} giờ), cao nhất: {limits}",
+                  EN: "Last 7 days ({measured} of {hours}h measured), peak: {limits}"},
+    "last_week_at_limit": {VI: "{limit} ({hours} giờ ở 100%)", EN: "{limit} ({hours}h at 100%)"},
     "loading": {VI: "Đang đọc hạn mức...", EN: "Reading limits..."},
     "login_expired": {VI: "đăng nhập đã hết hạn, mở `claude` một lần để làm mới",
                       EN: "login expired, open `claude` once to renew it"},

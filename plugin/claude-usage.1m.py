@@ -664,60 +664,6 @@ class AgyReader:
         return Usage(tuple(windows))
 
 
-# ---------- claude_usage/config.py ----------
-
-"""Product constants and the settings a test or a power user can override."""
-
-
-from dataclasses import dataclass
-from typing import Mapping
-
-VERSION = "1.4.2"
-REPO = "Kong-Travis/ai-usage-bar"
-PLUGIN_PATH_IN_REPO = "plugin/claude-usage.1m.py"
-REPO_URL = "https://github.com/" + REPO
-
-WARN_PCT, CRIT_PCT = 70, 90
-PROBE_EVERY = 180      # each probe costs a few tokens of quota
-EMAIL_EVERY = 86400
-UPDATE_EVERY = 3600  # one GitHub call an hour; the unauthenticated limit is 60 per IP
-STATUS_EVERY = 300
-CLAUDE_STATUS_URL = "https://status.claude.com"
-CODEX_STATUS_URL = "https://status.openai.com"
-# Components of those pages: "Claude API (api.anthropic.com)" and "Claude Code"; "Codex API"
-# and Codex "CLI". The rest (claude.ai, ChatGPT, images...) does not stop a coding agent.
-CLAUDE_STATUS_COMPONENTS = ("k8w3r06qmzrp", "yyzkbfz2thpt")
-CODEX_STATUS_COMPONENTS = ("01KMP3KP5MGE23B80K1EK4S8PV", "01KMKFAMWKNQ84Z1766MV08ZDE")
-MAX_IN_TITLE = 4
-# Fable first: only a Fable request returns the per-model weekly windows.
-PROBE_MODELS = ("claude-fable-5-1", "claude-haiku-5-5")
-# Per-model weekly windows seen in the headers, by suffix of "7d_<suffix>".
-MODEL_WINDOWS = {"oi": "Fable"}
-KEYCHAIN_SERVICE = "Claude Code-credentials"
-# The "Support the author" menu item, off until the new donation account is ready.
-SHOW_SUPPORT = False
-
-
-@dataclass(frozen=True)
-class Endpoints:
-    api: str = "https://api.anthropic.com"
-    github_api: str = "https://api.github.com"
-    github_raw: str = "https://raw.githubusercontent.com"
-    claude_status: str = CLAUDE_STATUS_URL
-    codex_status: str = CODEX_STATUS_URL
-
-    @classmethod
-    def from_env(cls, env: Mapping[str, str]) -> Endpoints:
-        default = cls()
-        return cls(
-            api=env.get("CLAUDE_USAGE_API", default.api),
-            github_api=env.get("CLAUDE_USAGE_GITHUB", default.github_api),
-            github_raw=env.get("CLAUDE_USAGE_GITHUB_RAW", default.github_raw),
-            claude_status=env.get("CLAUDE_USAGE_STATUS", default.claude_status),
-            codex_status=env.get("CLAUDE_USAGE_STATUS", default.codex_status),
-        )
-
-
 # ---------- claude_usage/i18n.py ----------
 
 """User-facing text in Vietnamese (default) and English.
@@ -814,6 +760,14 @@ CATALOG: Dict[str, Dict[str, str]] = {
     "report_peak": {VI: "Đỉnh", EN: "Peak"},
     "report_avg": {VI: "TB", EN: "Avg"},
     "report_hours": {VI: "Giờ 100%", EN: "Hours at 100%"},
+    "report_measured": {VI: "Giờ có số đo", EN: "Hours measured"},
+    "report_measured_note": {
+        VI: "Giờ có số đo: phần của {hours} giờ trong tuần có số liệu. Phần còn lại không rõ, không phải 0%.",
+        EN: "Hours measured: the part of the week's {hours} hours with readings. The rest is unknown, not 0%."},
+    # The menu's line per account. {limits}: "5 giờ: 100% (2.5 giờ ở 100%), Tuần: 43%".
+    "last_week": {VI: "7 ngày qua (đo được {measured}/{hours} giờ), cao nhất: {limits}",
+                  EN: "Last 7 days ({measured} of {hours}h measured), peak: {limits}"},
+    "last_week_at_limit": {VI: "{limit} ({hours} giờ ở 100%)", EN: "{limit} ({hours}h at 100%)"},
     "loading": {VI: "Đang đọc hạn mức...", EN: "Reading limits..."},
     "login_expired": {VI: "đăng nhập đã hết hạn, mở `claude` một lần để làm mới",
                       EN: "login expired, open `claude` once to renew it"},
@@ -843,6 +797,215 @@ class Translator:
         merged: Dict[str, Mapping[str, str]] = dict(self._catalog)
         merged.update(extra)
         return Translator(self.lang, merged)
+
+
+# ---------- claude_usage/report.py ----------
+
+"""Weekly usage (--report and the menu's line per account): per account and limit, the peak,
+the average, the hours spent at or above 100 percent and the hours that were measured at all,
+over the last 7 days and the 7 days before, from the recorded history."""
+
+
+from dataclasses import astuple, dataclass
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+
+
+REPORT_DAYS = 7
+REPORT_WEEK_HOURS = REPORT_DAYS * 24
+# A reading speaks for the time up to the next one, but for at most this long: probes stop
+# while the machine sleeps or no menu is open, and that gap is unknown, not "still at 100".
+REPORT_MAX_GAP_SECONDS = 15 * 60
+AT_LIMIT_PCT = 100.0
+LAST_WEEK_CACHE = "last-week"
+
+
+@dataclass(frozen=True)
+class PeriodStats:
+    peak: float
+    average: float        # weighted by the time each reading covers
+    hours_at_limit: float  # time at or above AT_LIMIT_PCT, in hours
+    hours_measured: float  # time the readings cover; the rest of the week is unknown
+
+
+@dataclass(frozen=True)
+class LimitReport:
+    key: str
+    kind: str
+    name: str
+    this_week: Optional[PeriodStats]
+    week_before: Optional[PeriodStats]
+
+
+Reading = Tuple[int, float, int]  # (t, pct, reset), as in history.py
+
+
+def period_stats(readings: Sequence[Reading], start: float, end: float) -> Optional[PeriodStats]:
+    """Stats of the readings (oldest first) with start <= t < end; None when there are none.
+    One taken after its own reset is left out: it is about a period that was over. Each reading covers the time to the next one, capped at REPORT_MAX_GAP_SECONDS and cut at
+    the period's end and at the reset of its limit (the percentage starts over there)."""
+    weighted, covered, at_limit = 0.0, 0.0, 0.0
+    known = []
+    for i, (t, pct, reset) in enumerate(readings):
+        if not start <= t < end or 0 < reset <= t:
+            continue
+        known.append(pct)
+        until = min(end, t + REPORT_MAX_GAP_SECONDS)
+        if i + 1 < len(readings):
+            until = min(until, readings[i + 1][0])
+        if reset:
+            until = min(until, reset)
+        seconds = max(0.0, until - t)
+        weighted += pct * seconds
+        covered += seconds
+        if pct >= AT_LIMIT_PCT:
+            at_limit += seconds
+    if not known:
+        return None
+    average = weighted / covered if covered else sum(known) / len(known)
+    return PeriodStats(max(known), average, at_limit / 3600, covered / 3600)
+
+
+def weekly_report(records: Sequence[Mapping], now: float) -> List[LimitReport]:
+    """records: UsageHistory.records(). One row per account limit seen in the last 14 days,
+    accounts in the order of their first line, then 5-hour before weekly, then by name."""
+    week = REPORT_DAYS * 86400
+    series: Dict[Tuple[str, str, str], List[Reading]] = {}
+    order: Dict[str, int] = {}
+    for r in sorted(records, key=lambda r: r["t"]):
+        order.setdefault(r["key"], len(order))
+        series.setdefault((r["key"], r["kind"], r["name"]), []).append(
+            (r["t"], r["pct"], r["reset"]))
+    rows = []
+    for (key, kind, name), readings in sorted(
+            series.items(), key=lambda kv: (order[kv[0][0]], kv[0][1], kv[0][2])):
+        this_week = period_stats(readings, now - week, now + 1)
+        week_before = period_stats(readings, now - 2 * week, now - week)
+        if this_week or week_before:
+            rows.append(LimitReport(key, kind, name, this_week, week_before))
+    return rows
+
+
+class LastWeek:
+    """The last 7 days of every account, for the menu. Reading two weeks of history takes up to
+    a second, so it is done at most every max_age seconds and not by every redraw."""
+
+    def __init__(self, records: Callable[[], Sequence[Mapping]], cache: JsonCache, clock: Clock,
+                 max_age: float):
+        """records: UsageHistory.records."""
+        self._records = records
+        self._cache = cache
+        self._clock = clock
+        self._max_age = max_age
+
+    def by_account(self) -> Dict[str, List[LimitReport]]:
+        """cache_key -> its limits with a reading in the last 7 days (week_before is not set)."""
+        saved = self._cache.fresh(LAST_WEEK_CACHE, self._max_age)
+        try:
+            return self._grouped(saved)
+        except (TypeError, ValueError):  # missing, or written by another version
+            pass
+        saved = [[r.key, r.kind, r.name, astuple(r.this_week)]
+                 for r in weekly_report(self._records(), self._clock.now()) if r.this_week]
+        self._cache.save(LAST_WEEK_CACHE, saved)
+        return self._grouped(saved)
+
+    @staticmethod
+    def _grouped(saved: Any) -> Dict[str, List[LimitReport]]:
+        found: Dict[str, List[LimitReport]] = {}
+        for key, kind, name, stats in saved:
+            found.setdefault(key, []).append(
+                LimitReport(key, kind, name, PeriodStats(*map(float, stats)), None))
+        return found
+
+
+def format_report(rows: Sequence[LimitReport], labels: Mapping[str, str], tr: Translator,
+                  window_name: Callable[[Window], str]) -> str:
+    """The plain-text table of --report. labels: cache_key -> account label; an account without
+    any reading is listed too, with dashes."""
+    if not rows:
+        return tr("report_empty") + "\n"
+    stat_cols = [tr("report_peak"), tr("report_avg"), tr("report_hours"),
+                 tr("report_measured")]
+
+    def cells(s: Optional[PeriodStats]) -> List[str]:
+        if s is None:
+            return ["-"] * len(stat_cols)
+        return ["%d%%" % round(s.peak), "%d%%" % round(s.average), "%.1f" % s.hours_at_limit,
+                "%.1f" % s.hours_measured]
+
+    table = [[tr("report_account"), tr("report_limit")] + stat_cols + stat_cols]
+    for r in rows:
+        table.append([labels.get(r.key, r.key[:8]),
+                      window_name(Window(r.kind, None, 0, 0, r.name))]
+                     + cells(r.this_week) + cells(r.week_before))
+    read = {r.key for r in rows}
+    table += [[label, "-"] + cells(None) * 2 for key, label in labels.items() if key not in read]
+    widths = [max(len(line[i]) for line in table) for i in range(len(table[0]))]
+
+    def line(parts: List[str]) -> str:
+        return "  ".join(p.ljust(w) if i < 2 else p.rjust(w)
+                         for i, (p, w) in enumerate(zip(parts, widths))).rstrip()
+
+    first_stat = sum(widths[:2]) + 4
+    span = sum(widths[2:2 + len(stat_cols)]) + 2 * (len(stat_cols) - 1)
+    head = " " * first_stat + tr("report_this_week").ljust(span + 2) + tr("report_week_before")
+    return "\n".join([tr("report_title"), "", head.rstrip()] + [line(p) for p in table]
+                     + ["", tr("report_measured_note", hours=REPORT_WEEK_HOURS)]) + "\n"
+
+
+# ---------- claude_usage/config.py ----------
+
+"""Product constants and the settings a test or a power user can override."""
+
+
+from dataclasses import dataclass
+from typing import Mapping
+
+VERSION = "1.4.2"
+REPO = "Kong-Travis/ai-usage-bar"
+PLUGIN_PATH_IN_REPO = "plugin/claude-usage.1m.py"
+REPO_URL = "https://github.com/" + REPO
+
+WARN_PCT, CRIT_PCT = 70, 90
+PROBE_EVERY = 180      # each probe costs a few tokens of quota
+EMAIL_EVERY = 86400
+UPDATE_EVERY = 3600  # one GitHub call an hour; the unauthenticated limit is 60 per IP
+STATUS_EVERY = 300
+LAST_WEEK_EVERY = 3600  # one pass over the whole history file
+CLAUDE_STATUS_URL = "https://status.claude.com"
+CODEX_STATUS_URL = "https://status.openai.com"
+# Components of those pages: "Claude API (api.anthropic.com)" and "Claude Code"; "Codex API"
+# and Codex "CLI". The rest (claude.ai, ChatGPT, images...) does not stop a coding agent.
+CLAUDE_STATUS_COMPONENTS = ("k8w3r06qmzrp", "yyzkbfz2thpt")
+CODEX_STATUS_COMPONENTS = ("01KMP3KP5MGE23B80K1EK4S8PV", "01KMKFAMWKNQ84Z1766MV08ZDE")
+MAX_IN_TITLE = 4
+# Fable first: only a Fable request returns the per-model weekly windows.
+PROBE_MODELS = ("claude-fable-5-1", "claude-haiku-5-5")
+# Per-model weekly windows seen in the headers, by suffix of "7d_<suffix>".
+MODEL_WINDOWS = {"oi": "Fable"}
+KEYCHAIN_SERVICE = "Claude Code-credentials"
+# The "Support the author" menu item, off until the new donation account is ready.
+SHOW_SUPPORT = False
+
+
+@dataclass(frozen=True)
+class Endpoints:
+    api: str = "https://api.anthropic.com"
+    github_api: str = "https://api.github.com"
+    github_raw: str = "https://raw.githubusercontent.com"
+    claude_status: str = CLAUDE_STATUS_URL
+    codex_status: str = CODEX_STATUS_URL
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str]) -> Endpoints:
+        default = cls()
+        return cls(
+            api=env.get("CLAUDE_USAGE_API", default.api),
+            github_api=env.get("CLAUDE_USAGE_GITHUB", default.github_api),
+            github_raw=env.get("CLAUDE_USAGE_GITHUB_RAW", default.github_raw),
+            claude_status=env.get("CLAUDE_USAGE_STATUS", default.claude_status),
+            codex_status=env.get("CLAUDE_USAGE_STATUS", default.codex_status),
+        )
 
 
 # ---------- claude_usage/scan.py ----------
@@ -2282,11 +2445,12 @@ class Presenter:
 
     def present(self, rows: Sequence[AccountRow], new_tag: Optional[str],
                 up_to_date: bool = False,
-                troubles: Mapping[str, ServiceTrouble] = {}, update_error: str = "") -> Menu:
+                troubles: Mapping[str, ServiceTrouble] = {}, update_error: str = "",
+                last_week: Mapping[str, Sequence[LimitReport]] = {}) -> Menu:
         """new_tag: the newer release to offer, or None. up_to_date: the last release check
         found nothing newer (False when it could not tell). troubles: provider -> what its
         status page reports, only for providers in trouble. update_error: why installing
-        new_tag failed, "" when it did not."""
+        new_tag failed, "" when it did not. last_week: cache key -> the account's last 7 days."""
         tr = self._tr
         update = self.update_items(new_tag, update_error)
         if not rows:
@@ -2320,7 +2484,7 @@ class Presenter:
                                       icon=provider))
                 if provider in troubles:
                     items.append(self.trouble_item(troubles[provider]))
-            items += self.account_items(r)
+            items += self.account_items(r, last_week.get(r.key, ()))
         best = self.most_room(rows) if sum(r.provider == CLAUDE for r in rows) > 1 else None
         if best:
             items.append(MenuItem(tr("most_room", account="%s %s" % (best.short, best.label)),
@@ -2382,7 +2546,26 @@ class Presenter:
                         color=CRIT_COLOR if t.status == SERVICE_TROUBLES[0] else WARN_COLOR,
                         icon=WARNING_ICON, action=Action(OPEN, t.url))
 
-    def account_items(self, r: AccountRow) -> List[MenuItem]:
+    def last_week_item(self, r: AccountRow, limits: Sequence[LimitReport]) -> Optional[MenuItem]:
+        """The peak of each limit and the hours at 100% over the last 7 days, and how much of
+        them was measured. None below an hour: it would only repeat the lines above."""
+        weeks = [(x, x.this_week) for x in limits if x.this_week]
+        measured = max((s.hours_measured for _, s in weeks), default=0)
+        if measured < 1:
+            return None
+        tr = self._tr
+        # The summary may be older than the reading above it, and a peak is never below that one.
+        now = {(w.kind, w.name): w.pct or 0 for w in r.usage.known(self._clock.now())} if r.usage else {}
+        parts = []
+        for x, s in weeks:
+            text = tr("model_line", name=self.window_name(Window(x.kind, None, name=x.name)),
+                      pct="%d" % round(max(s.peak, now.get((x.kind, x.name), 0))))
+            hours = "%.1f" % s.hours_at_limit
+            parts.append(text if hours == "0.0" else tr("last_week_at_limit", limit=text, hours=hours))
+        return MenuItem(tr("last_week", measured="%d" % measured, hours=REPORT_WEEK_HOURS,
+                           limits=", ".join(parts)), color=GRAY, size=11)
+
+    def account_items(self, r: AccountRow, last_week: Sequence[LimitReport] = ()) -> List[MenuItem]:
         u = r.usage
         head = "%s: %s" % (r.short, r.label)
         if r.detail:
@@ -2413,6 +2596,9 @@ class Presenter:
                 items.append(MenuItem(tr("stale_data"), color=GRAY, size=11))
         if r.error:
             items.append(MenuItem(tr("error_line", error=r.error), color=GRAY, size=11))
+        week = self.last_week_item(r, last_week)
+        if week:
+            items.append(week)
         shown = r.label not in self._hidden
         items.append(MenuItem(tr("show_in_bar"), checked=shown,
                               action=Action(HIDE_ACCOUNT if shown else SHOW_ACCOUNT, value=r.label)))
@@ -2431,7 +2617,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from functools import partial
-from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple, TypeVar
+from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, TypeVar
 
 
 T = TypeVar("T")
@@ -2474,12 +2660,15 @@ class UsageApp:
                  releases: ReleaseChecker, presenter: Presenter, run_log: RunLog, version: str,
                  mapper: Callable[[Callable, Iterable], List] = map_parallel,
                  alerts: Callable[[Sequence[AccountRow]], None] = lambda rows: None,
-                 trouble: Callable[..., Optional[ServiceTrouble]] = lambda provider, force=False: None):
+                 trouble: Callable[..., Optional[ServiceTrouble]] = lambda provider, force=False: None,
+                 last_week: Callable[[], Mapping[str, Sequence[LimitReport]]] = dict):
         """alerts: shown the fresh rows of every menu, to notify when a limit gets close.
-        trouble: provider -> what its status page reports (ServiceStatus.trouble)."""
+        trouble: provider -> what its status page reports (ServiceStatus.trouble).
+        last_week: the last 7 days of each account (LastWeek.by_account), asked after the probes."""
         self._map = mapper
         self._alerts = alerts
         self._trouble = trouble
+        self._last_week = last_week
         self._registry = registry
         self._usage = usage
         self._releases = releases
@@ -2552,7 +2741,8 @@ class UsageApp:
         return self._presenter.present(rows, tag if newer else None,
                                        up_to_date=tag is not None and not newer,
                                        troubles=troubles,
-                                       update_error=self._releases.update_error())
+                                       update_error=self._releases.update_error(),
+                                       last_week=self._last_week() if rows else {})
 
     def refresh(self) -> None:
         """Probe every account and ask their status pages now, ignoring the cache."""
@@ -3036,9 +3226,9 @@ class CodexReader:
 # ---------- claude_usage/history.py ----------
 
 """Local usage history: every probe's numbers, one JSON line per limit, in
-~/.cache/claude-usage/history.jsonl. It gives pace the recent rate (pace.recent_rate) and
---history its CSV and --report its numbers. Best effort throughout: history that cannot be read or written never
-breaks the menu.
+~/.cache/claude-usage/history.jsonl. It gives pace the recent rate (pace.recent_rate),
+--history its CSV, and --report and the menu's last 7 days their numbers. Best effort
+throughout: history that cannot be read or written never breaks the menu.
 
 Several processes write at once (SwiftBar's run every minute, the tray, --force), so each
 line goes out in one os.write on an O_APPEND descriptor, which POSIX never interleaves.
@@ -3165,7 +3355,8 @@ class UsageHistory:
         # Per thread too: the tray builds a new UsageHistory for each redraw and refresh.
         tmp = "%s.%d.%d.tmp" % (self.path, os.getpid(), threading.get_ident())
         try:
-            with open(tmp, "wb") as f:
+            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
+            with os.fdopen(os.open(tmp, flags, 0o600), "wb") as f:  # private, as history_append
                 f.writelines(kept)
             os.replace(tmp, self.path)
         except OSError:
@@ -3403,123 +3594,11 @@ def build(host: Host, clock: Clock = None, http: HttpClient = None,
         # No alerts for an account the user took out of the bar.
         alerts=lambda rows: alerts.check([r for r in rows if r.label not in config.hidden]),
         trouble=status.trouble,
+        last_week=LastWeek(history.records, cache, clock, LAST_WEEK_EVERY).by_account,
     )
     updater = SelfUpdater(http, releases, endpoints.github_raw, REPO, PLUGIN_PATH_IN_REPO, VERSION,
                           host.self_path)
     return Services(app, updater, tr, history, presenter)
-
-
-# ---------- claude_usage/report.py ----------
-
-"""Weekly usage report (--report): per account and limit, the peak, the average and the
-hours spent at or above 100 percent over the last 7 days and the 7 days before, from the
-recorded history. Pure functions; the history is read by the caller."""
-
-
-from dataclasses import dataclass
-from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
-
-
-REPORT_DAYS = 7
-# A reading speaks for the time up to the next one, but for at most this long: probes stop
-# while the machine sleeps or no menu is open, and that gap is unknown, not "still at 100".
-REPORT_MAX_GAP_SECONDS = 15 * 60
-AT_LIMIT_PCT = 100.0
-
-
-@dataclass(frozen=True)
-class PeriodStats:
-    peak: float
-    average: float        # weighted by the time each reading covers
-    hours_at_limit: float  # time at or above AT_LIMIT_PCT, in hours
-
-
-@dataclass(frozen=True)
-class LimitReport:
-    key: str
-    kind: str
-    name: str
-    this_week: Optional[PeriodStats]
-    week_before: Optional[PeriodStats]
-
-
-Reading = Tuple[int, float, int]  # (t, pct, reset), as in history.py
-
-
-def period_stats(readings: Sequence[Reading], start: float, end: float) -> Optional[PeriodStats]:
-    """Stats of the readings (oldest first) with start <= t < end; None when there are none.
-    Each reading covers the time to the next one, capped at REPORT_MAX_GAP_SECONDS and cut at
-    the period's end and at the reset of its limit (the percentage starts over there)."""
-    peak, weighted, covered, at_limit = None, 0.0, 0.0, 0.0
-    for i, (t, pct, reset) in enumerate(readings):
-        if not start <= t < end:
-            continue
-        until = min(end, t + REPORT_MAX_GAP_SECONDS)
-        if i + 1 < len(readings):
-            until = min(until, readings[i + 1][0])
-        if reset > t:
-            until = min(until, reset)
-        seconds = max(0.0, until - t)
-        peak = pct if peak is None else max(peak, pct)
-        weighted += pct * seconds
-        covered += seconds
-        if pct >= AT_LIMIT_PCT:
-            at_limit += seconds
-    if peak is None:
-        return None
-    count = sum(1 for t, _, _ in readings if start <= t < end)
-    average = weighted / covered if covered else sum(
-        p for t, p, _ in readings if start <= t < end) / count
-    return PeriodStats(peak, average, at_limit / 3600)
-
-
-def weekly_report(records: Sequence[Mapping], now: float) -> List[LimitReport]:
-    """records: UsageHistory.records(). One row per account limit seen in the last 14 days,
-    accounts in the order of their first line, then 5-hour before weekly, then by name."""
-    week = REPORT_DAYS * 86400
-    series: Dict[Tuple[str, str, str], List[Reading]] = {}
-    order: Dict[str, int] = {}
-    for r in sorted(records, key=lambda r: r["t"]):
-        order.setdefault(r["key"], len(order))
-        series.setdefault((r["key"], r["kind"], r["name"]), []).append(
-            (r["t"], r["pct"], r["reset"]))
-    rows = []
-    for (key, kind, name), readings in sorted(
-            series.items(), key=lambda kv: (order[kv[0][0]], kv[0][1], kv[0][2])):
-        this_week = period_stats(readings, now - week, now + 1)
-        week_before = period_stats(readings, now - 2 * week, now - week)
-        if this_week or week_before:
-            rows.append(LimitReport(key, kind, name, this_week, week_before))
-    return rows
-
-
-def format_report(rows: Sequence[LimitReport], labels: Mapping[str, str], tr: Translator,
-                  window_name: Callable[[Window], str]) -> str:
-    """The plain-text table of --report. labels: cache_key -> account label."""
-    if not rows:
-        return tr("report_empty") + "\n"
-    stat_cols = [tr("report_peak"), tr("report_avg"), tr("report_hours")]
-
-    def cells(s: Optional[PeriodStats]) -> List[str]:
-        if s is None:
-            return ["-", "-", "-"]
-        return ["%d%%" % round(s.peak), "%d%%" % round(s.average), "%.1f" % s.hours_at_limit]
-
-    table = [[tr("report_account"), tr("report_limit")] + stat_cols + stat_cols]
-    for r in rows:
-        table.append([labels.get(r.key, r.key[:8]),
-                      window_name(Window(r.kind, None, 0, 0, r.name))]
-                     + cells(r.this_week) + cells(r.week_before))
-    widths = [max(len(line[i]) for line in table) for i in range(len(table[0]))]
-
-    def line(parts: List[str]) -> str:
-        return "  ".join(p.ljust(w) if i < 2 else p.rjust(w)
-                         for i, (p, w) in enumerate(zip(parts, widths))).rstrip()
-
-    first_stat = sum(widths[:2]) + 4
-    span = sum(widths[2:5]) + 4
-    head = " " * first_stat + tr("report_this_week").ljust(span + 2) + tr("report_week_before")
-    return "\n".join([tr("report_title"), "", head.rstrip()] + [line(p) for p in table]) + "\n"
 
 
 # ---------- claude_usage/tray.py ----------
@@ -3889,8 +3968,9 @@ USAGE = """usage: claude-usage [--force | --statusline [--session] | --json | --
   --best          print the config folder of the Claude account with the most room left
                   (the menu's suggestion), from the cache; exit 1 when it has none (a token)
   --history       print the recorded history of every probe as CSV (kept about 15 days)
-  --report        print a weekly table per account and limit: peak, average and hours at 100%
-                  for the last 7 days and the 7 days before, from the recorded history
+  --report        print a weekly table per account and limit: peak, average, hours at 100% and
+                  hours measured, for the last 7 days and the 7 days before, from the
+                  recorded history
   --update        install the latest release over this file
   --check-update  ask GitHub for the latest release now (the menu then offers it)
   --tray          run as a tray icon (Windows, Linux desktops without Argos)
@@ -4017,7 +4097,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     elif args == ["--report"]:
         services = build(host)
         rows = weekly_report(services.history.records(), time.time())
-        write_utf8(format_report(rows, services.app.labels(), services.tr,
+        labels = {r.key: r.label for r in services.app.cached_rows()}  # the menu's accounts
+        write_utf8(format_report(rows, labels, services.tr,
                                  services.presenter.window_name))
     elif args == ["--tray"]:
         run_tray(host)

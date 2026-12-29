@@ -115,10 +115,11 @@ distribution.
   most-room suggestion use that recent rate for the next 5 hours and the limit's average after
   that, so a burst that has stopped stops warning and one that just started warns at once.
   `--history` prints it as CSV (`time,account,key,kind,name,pct,reset`). `--report` prints a
-  plain-text table per account and limit: the peak, the average and the hours spent at or above
-  100% over the last 7 days, next to the 7 days before (CLI only, not in the menu). Each reading
-  counts for the time up to the next one, at most 15 minutes, so a sleeping Mac is not counted
-  as time at the limit.
+  plain-text table per account and limit: the peak, the average, the hours spent at or above
+  100% and the hours that were measured at all over the last 7 days, next to the 7 days before.
+  Each reading counts for the time up to the next one, at most 15 minutes, so a sleeping Mac is
+  not counted as time at the limit but as time not measured. Under each account the menu sums up
+  the last 7 days the same way, renewed once an hour, once at least an hour was measured.
 - On Linux and Windows a Claude browser login can expire while `claude` is not running; the menu
   then says so, and opening `claude` once renews it.
 - Too many accounts in the bar? Untick "Hiện trên thanh menu" / "Show in the menu bar" under an
@@ -179,6 +180,7 @@ The code lives in `src/claude_usage/` (Python 3.9, standard library only):
 | `antigravity.py` | the `agy` account and the `agy -p /usage` reader |
 | `pace.py` | pace and run-out projection ("will run out before the reset"), most-room ranking |
 | `history.py` | the local probe history (`history.jsonl`) behind the recent rate and `--history` |
+| `report.py` | the last 7 days from that history: `--report` and the menu's line per account |
 | `status.py` | trouble reported by the Claude and OpenAI status pages |
 | `notify.py` | notifications: on pace to run out, 90%, 100%, available again |
 | `updater.py` | release check and self-update |

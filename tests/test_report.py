@@ -1,4 +1,4 @@
-"""Weekly usage report: peak, time-weighted average and hours at 100 percent, per period."""
+"""Weekly usage report: peak, time-weighted average, hours at 100 percent and hours measured."""
 import srcpath  # noqa: F401  (must come first)
 
 import unittest
@@ -28,6 +28,7 @@ class ReportTest(unittest.TestCase):
         # (40 + 100 + 100) * 300 + 60 * 900 + 25 * 900 = 148500 -> 55.0
         self.assertEqual((row.this_week.peak, row.this_week.average), (100.0, 55.0))
         self.assertAlmostEqual(row.this_week.hours_at_limit, 600 / 3600)
+        self.assertEqual((row.this_week.hours_measured, row.week_before.hours_measured), (0.75, 0.25))
         self.assertEqual((row.week_before.peak, row.week_before.average,
                           row.week_before.hours_at_limit), (30.0, 30.0, 0.0))
 
@@ -37,13 +38,22 @@ class ReportTest(unittest.TestCase):
         stats = period_stats(readings, NOW - DAY, NOW + 1)
         self.assertAlmostEqual(stats.hours_at_limit, 120 / 3600)
 
-    def test_table_lists_each_account_and_marks_a_missing_week(self):
+    def test_a_reading_from_a_period_already_over_does_not_count(self):
+        # The provider still answers with the old week two minutes after its reset.
+        readings = [(NOW - 600, 100.0, NOW - 720), (NOW - 300, 1.0, NOW + 7 * DAY)]
+        stats = period_stats(readings, NOW - DAY, NOW + 1)
+        self.assertEqual((stats.peak, stats.average, stats.hours_at_limit), (1.0, 1.0, 0.0))
+        self.assertIsNone(period_stats(readings[:1], NOW - DAY, NOW + 1))
+
+    def test_table_lists_each_account_and_marks_what_is_missing(self):
         records = [rec(3600, 50.0, key="a"), rec(3600, 70.0, key="b", kind="7d", name="Fable"),
                    rec(8 * DAY, 10.0, key="b", kind="7d", name="Fable")]
-        text = format_report(weekly_report(records, NOW), {"a": "claude"}, Translator(EN),
+        text = format_report(weekly_report(records, NOW), {"a": "claude", "c": "codex"}, Translator(EN),
                              lambda w: w.name or w.kind)
-        by_account = {line.split()[0]: line for line in text.splitlines()[4:]}
-        self.assertEqual(by_account["claude"].split()[-3:], ["-", "-", "-"])  # no week before
+        by_account = {line.split()[0]: line for line in text.splitlines()[4:-2]}
+        self.assertEqual(by_account["claude"].split()[-8:],
+                         ["50%", "50%", "0.0", "0.2", "-", "-", "-", "-"])  # no week before
+        self.assertEqual(by_account["codex"].split()[1:], ["-"] * 9)  # no reading at all
         self.assertIn("Fable", by_account["b"])  # no label: the cache key
         self.assertIn("10%", by_account["b"])  # its week before
 

@@ -14,6 +14,7 @@ PROBE_EVERY = 180      # each probe costs a few tokens of quota
 EMAIL_EVERY = 86400
 UPDATE_EVERY = 3600  # one GitHub call an hour; the unauthenticated limit is 60 per IP
 STATUS_EVERY = 300
+LAST_WEEK_EVERY = 3600  # one pass over the whole history file
 CLAUDE_STATUS_URL = "https://status.claude.com"
 CODEX_STATUS_URL = "https://status.openai.com"
 # Components of those pages: "Claude API (api.anthropic.com)" and "Claude Code"; "Codex API"
