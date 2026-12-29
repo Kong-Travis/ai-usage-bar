@@ -4,6 +4,7 @@ import srcpath  # noqa: F401  (must come first)
 import inspect
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -95,6 +96,27 @@ class UserConfigTest(TempHome):
         with self.assertRaises(PermissionError):
             set_conf_value(link, "language", "vi")
         self.assertGreater(os.path.getsize(real), 20)
+
+    @unittest.skipIf(os.name == "nt", "the shell installers are POSIX")
+    def test_installing_again_keeps_a_linked_private_conf_as_it_is(self):
+        installers = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "installer")
+        for name in ("install.tmpl.sh", "install-linux.sh"):
+            with self.subTest(installer=name):
+                with open(os.path.join(installers, name), encoding="utf-8") as f:
+                    function = re.search(r"^set_conf_language\(\) \{.*?^\}$", f.read(), re.M | re.S)
+                real = self.write(name + "/dotfiles.conf", "language = vi\nwork = ~/t.txt\n",
+                                  mode=0o600)
+                link = self.path(name, "claude-usage.conf")
+                os.symlink(real, link)
+                subprocess.run(["bash", "-c", function.group(0) + "\nset_conf_language en"],
+                               env={"PATH": os.environ["PATH"], "CONF": link}, check=True)
+                self.assertTrue(os.path.islink(link))
+                self.assertEqual(os.stat(real).st_mode & 0o777, 0o600)
+                with open(real, encoding="utf-8") as f:
+                    self.assertEqual(sorted(f.read().splitlines()),
+                                     ["language = en", "work = ~/t.txt"])
+                self.assertEqual(sorted(os.listdir(self.path(name))),
+                                 ["claude-usage.conf", "dotfiles.conf"])
 
     def test_token_files_with_comments_and_tilde(self):
         cfg = self.load("# my tokens\n"

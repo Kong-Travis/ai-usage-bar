@@ -183,7 +183,7 @@ set_conf_language() {
   touch "$CONF"
   grep -v -E '^[[:space:]]*language[[:space:]]*=' "$CONF" > "$CONF.tmp" || true
   echo "language = $1" >> "$CONF.tmp"
-  mv "$CONF.tmp" "$CONF"
+  cat "$CONF.tmp" > "$CONF" && rm -f "$CONF.tmp"  # not mv: the file may be a link, or private
 }
 
 [ "$(uname)" = "Darwin" ] || fail "$(m macos_only)"

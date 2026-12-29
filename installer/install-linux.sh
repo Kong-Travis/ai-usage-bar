@@ -317,7 +317,8 @@ set_conf_language() {  # set_conf_language vi|en: replace or add "language = ...
   awk -v v="$1" '
     /^[[:space:]]*language[[:space:]]*=/ { if (!done) print "language = " v; done = 1; next }
     { print }
-    END { if (!done) print "language = " v }' "$CONF" > "$CONF.tmp" && mv "$CONF.tmp" "$CONF"
+    END { if (!done) print "language = " v }' "$CONF" > "$CONF.tmp" &&
+    cat "$CONF.tmp" > "$CONF" && rm -f "$CONF.tmp"  # not mv: the file may be a link, or private
 }
 
 if [ "$MODE" = argos ]; then
