@@ -965,7 +965,7 @@ def format_report(rows: Sequence[LimitReport], labels: Mapping[str, str], tr: Tr
 from dataclasses import dataclass
 from typing import Mapping
 
-VERSION = "1.4.2"
+VERSION = "1.5.0"
 REPO = "Kong-Travis/ai-usage-bar"
 PLUGIN_PATH_IN_REPO = "plugin/claude-usage.1m.py"
 REPO_URL = "https://github.com/" + REPO

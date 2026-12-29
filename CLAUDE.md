@@ -135,4 +135,4 @@ read 2026-12-29:
 | `--statusline --session` shows the limit that runs out first, with the menu's warning | Claude-Usage-Tracker shows the pace there; this line only named the most used limit |
 | The weekly summary (`--report`, one gray line per account in the menu) says how many hours were measured | It showed "0.0 hours at 100%" for a week with 23 minutes of readings |
 
-The gray line is not yet checked in a real SwiftBar dropdown: take that screenshot before the next release.
+The gray line was checked in a real SwiftBar 2.1.1 dropdown on 2026-12-29, before v1.5.0: one row per account, not cut.
