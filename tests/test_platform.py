@@ -243,6 +243,42 @@ class BuildTest(TempHome):
         self.assertTrue(any("Gemini" in t for t in texts), texts)
 
     @unittest.skipIf(os.name == "nt", "fake CLIs are shell scripts")
+    def test_a_failing_cli_is_run_again_by_the_next_check_not_by_every_redraw(self):
+        self.write(".config/claude-usage.conf", "keychain = off\n")
+        os.makedirs(os.path.join(self.home, ".gemini", "antigravity-cli"))
+        self.fake_cli("agy", "fake_agy.py")
+        cache = os.path.join(self.home, ".cache", "claude-usage")
+        ran = os.path.join(self.home, "agy-ran")
+
+        def redraw(mode, minutes_later=0, refresh=False):
+            """(whether agy ran, whether the menu shows its numbers, its error)"""
+            if os.path.exists(ran):
+                os.remove(ran)
+            for name in os.listdir(cache) if os.path.isdir(cache) else ():
+                path = os.path.join(cache, name)
+                os.utime(path, (os.path.getmtime(path) - 60 * minutes_later,) * 2)
+            clock = FakeClock()
+            clock.t = time.time()
+            app = build(self.host(MACOS, {"PATH": "/usr/bin:/bin", "HOME": self.home,
+                                          "FAKE_AGY_MODE": mode, "FAKE_AGY_ARGS": ran}),
+                        clock=clock, http=FakeHttp(clock)).app
+            if refresh:
+                app.refresh()
+                self.assertTrue(os.path.exists(ran))
+                os.remove(ran)
+            row = app.rows()[0]
+            return os.path.exists(ran), row.usage is not None, "/credits failed" in (row.error or "")
+
+        self.assertEqual(redraw("missing_fraction"), (True, True, False))
+        self.assertEqual(redraw("error_status", minutes_later=4), (True, True, True))
+        self.assertEqual(redraw("error_status", minutes_later=1), (False, True, True))
+        self.assertEqual(redraw("error_status", minutes_later=4), (True, True, True))
+        # "Refresh now" always asks, and the redraw after it does not ask a second time.
+        self.assertEqual(redraw("error_status", refresh=True), (False, True, True))
+        self.assertEqual(redraw("missing_fraction", refresh=True), (False, True, False))
+        self.assertEqual(redraw("missing_fraction", minutes_later=4), (True, True, False))
+
+    @unittest.skipIf(os.name == "nt", "fake CLIs are shell scripts")
     def test_a_limit_past_crit_notifies_once_unless_the_account_is_hidden(self):
         # The fake Codex reports 78% of its 5-hour limit, past crit = 75, and 73% of its weekly
         # limit with 3 of 7 days left, on pace to run out before that reset.
@@ -641,6 +677,11 @@ class HistoryPaceFlowTest(ClaudeDirsTest):
         self.assertIn("Theo đà này sẽ hết sau ~28 phút, trước khi reset", [i.text for i in menu.items])
         self.assertEqual(len(loud.sent), 1)
         self.assertIn("5 giờ: theo đà này sẽ hết sau 28 phút", loud.sent[0])
+        # So does the status line of a session of that account.
+        line = build(host, clock=clock, http=http).app.session_statusline(
+            ClaudeSession("", tok("CI"), self.home))
+        self.assertEqual(line, "C 80/20  5 giờ: 80%  (reset sau 1 giờ)  "
+                               "Theo đà này sẽ hết sau ~28 phút, trước khi reset")
         # --history lists every probe with the account's label.
         services = build(host, clock=clock, http=http)
         csv_rows = services.history.csv(services.app.labels()).splitlines()

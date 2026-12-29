@@ -27,6 +27,7 @@ class CodexAccount(Account):
     """A Codex home directory holding a ChatGPT login."""
 
     provider = CODEX
+    slow_check = True
 
     def __init__(self, home: str):
         name = os.path.basename(os.path.normpath(home))

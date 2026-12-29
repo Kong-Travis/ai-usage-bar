@@ -123,3 +123,13 @@ already has each of them, so none was added again. The gap was how far the numbe
 | After a Claude probe got no answer in 20 s, the next ones wait 5 s; a full wait again every 5 minutes | Every redraw waited 20 s while the API hung. Each redraw still asks, so the first one after the outage has the numbers |
 
 Not checked on that day: a real SwiftBar menu, real accounts, the Docker (Linux) part and Windows.
+
+### 2026-12-29
+
+Compared with CodexBar 0.88.3, Claude-Usage-Tracker 3.5.0 (docs/claude-code.md) and ccusage 20.1.7,
+read 2026-12-29:
+
+| Choice | Why |
+|---|---|
+| A failed Codex or Antigravity check stands for 3 minutes; Refresh now asks at once. A failed Claude check is still tried by every redraw | Starting the tool takes seconds (5 s for an account Antigravity refuses, 22 s for a Codex that hangs) and every redraw and settings click waited for it. A Claude check is one quick request |
+| `--statusline --session` shows the limit that runs out first, with the menu's warning | Claude-Usage-Tracker shows the pace there; this line only named the most used limit |

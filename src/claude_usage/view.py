@@ -163,18 +163,29 @@ class Presenter:
         return self._tr("left_prefix") + self.duration(left)
 
     def session_line(self, r: AccountRow) -> str:
-        """One account for a Claude Code status line: its bar numbers, then its tightest
-        limit (the most used one) and when that resets, e.g.
-        "C 13/8/1  5-hour: 13%  (resets in 2h 15m)"."""
+        """One account for a Claude Code status line: its bar numbers, then its tightest limit
+        and when that resets, e.g. "C 13/8/1  5-hour: 13%  (resets in 2h 15m)". The tightest is
+        a used-up limit, else the one that runs out first at the current pace, with the menu's
+        warning after it, else the most used one."""
         now = self._clock.now()
         known = r.usage.known(now) if r.usage else []
         if not known:
             return title_token(r, now)
         w = max(known, key=lambda x: (x.pct, -(x.reset or float("inf"))))
+        ends = [] if (w.pct or 0) >= 100 else [
+            (pace.run_out_at, i) for i, pace in enumerate(self._pace(r.key, x) for x in known)
+            if pace and pace.run_out_at is not None]
+        if ends:
+            w = known[min(ends)[1]]
         text = self._tr("model_line", name=self.window_name(w), pct="%d" % round(w.pct or 0))
         if w.reset:
             text += self._tr("reset_suffix", left=self.time_left(w.reset))
+        if ends:
+            text += "  " + self.run_out_text(min(ends)[0])
         return "%s  %s" % (title_token(r, now), text)
+
+    def run_out_text(self, run_out_at: float) -> str:
+        return self._tr("pace_runs_out", left=self.duration(run_out_at - self._clock.now()))
 
     def update_items(self, tag: Optional[str], error: str = "") -> List[MenuItem]:
         """error: why the last "Update now" failed, "" when it did not."""
@@ -299,10 +310,9 @@ class Presenter:
         if pace.exhausted:
             text, color = self._tr("pace_exhausted", left=self.time_left(w.reset)), CRIT_COLOR
         elif pace.run_out_at is not None:
-            left = self.duration(pace.run_out_at - self._clock.now())
             # A warning is never green: at least the warn color, even below warn.
             color = CRIT_COLOR if (w.pct or 0) >= self._crit else WARN_COLOR
-            text = self._tr("pace_runs_out", left=left)
+            text = self.run_out_text(pace.run_out_at)
         else:
             return None
         return MenuItem(text, color=color, size=11, icon=WARNING_ICON)

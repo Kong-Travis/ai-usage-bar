@@ -29,8 +29,9 @@ USAGE = """usage: claude-usage [--force | --statusline [--session] | --json | --
                   pipes to it are used for that session's account when they are newer
   --statusline --session
                   only the account of the Claude Code session that runs it (matched by its
-                  CLAUDE_CONFIG_DIR or CLAUDE_CODE_OAUTH_TOKEN) and when its tightest limit
-                  resets; the whole line when no account matches. Cache only too
+                  CLAUDE_CONFIG_DIR or CLAUDE_CODE_OAUTH_TOKEN), when its tightest limit
+                  resets and whether it runs out before that; the whole line when no account
+                  matches. Cache only too
   --json          print every account's cached limits as JSON; never probes either
   --best          print the config folder of the Claude account with the most room left
                   (the menu's suggestion), from the cache; exit 1 when it has none (a token)

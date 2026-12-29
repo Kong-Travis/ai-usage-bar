@@ -70,7 +70,7 @@ distribution.
   Turn them off with `notify = off`.
 - Claude Code status line: `--statusline` prints the bar numbers as one line (`C 87/88/94  Cx 78/73`)
   and `--json` prints every account's limits. Both read only what the menu last saved, however
-  old, and never check an account themselves, so they spend no quota and take about a second.
+  old, and never check an account themselves, so they spend no quota and take well under a second.
   Claude Code itself sends the 5-hour and weekly numbers of its session to the status line after
   every answer; when they are newer than the saved ones, that account shows them.
   Add to `~/.claude/settings.json` (on Linux the file is `~/.config/argos/claude-usage.1m.py` or
@@ -90,6 +90,8 @@ distribution.
 
   With several Claude accounts, `--statusline --session` shows only the account that Claude Code
   session uses, plus when its most used limit resets (`W 42/20  5-hour: 42%  (resets in 1h)`).
+  When a limit is on course to run out before its reset, the line shows that one instead, with
+  the warning (`At this pace it runs out in ~28m, before the reset`).
   The account is found from the session's `CLAUDE_CODE_OAUTH_TOKEN`, else its
   `CLAUDE_CONFIG_DIR`: the credentials file in that folder, or on macOS the keychain item Claude
   Code names after it (`Claude Code-credentials-` plus the first 8 hex digits of the SHA-256 of
@@ -149,6 +151,8 @@ distribution.
 
 - A limit that has reset is checked again within a minute instead of waiting for the next
   3-minute check. Until a check succeeds it shows `?`, never the old number.
+- After a failed Codex or Antigravity check the menu keeps the last numbers and the error, and
+  tries again after 3 minutes or on "Refresh now", because starting those tools takes seconds.
 - Shows `?`: click it to see the error, or check `~/.cache/claude-usage/last-run.log`.
 - The file, folder and shortcut names that still say `claude-usage` (the plugin file, the config,
   the cache, the Windows Startup shortcut) are kept from the old name so existing installs update

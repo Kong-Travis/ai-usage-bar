@@ -26,6 +26,7 @@ class AgyAccount(Account):
     """The one account agy is signed in to on this machine."""
 
     provider = AGY
+    slow_check = True
 
     def __init__(self):
         super().__init__("agy")

@@ -146,6 +146,9 @@ class Account(ABC):
     is_login = False
     #: What the menu shows after the label when the usage names no email.
     detail = ""
+    #: True when a check starts a command-line tool: it takes seconds even when it fails, so a
+    #: failed one is not repeated by every redraw.
+    slow_check = False
 
     def __init__(self, label: str):
         self.label = label

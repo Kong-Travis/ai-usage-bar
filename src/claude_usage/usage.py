@@ -209,8 +209,10 @@ def cached_usage(d: object) -> Optional[Usage]:
 
 class UsageService:
     """Usage of an account, read by its provider's reader at most every max_age seconds. On
-    failure it falls back to the last good result and reports the error alongside. Every
-    fresh read is also recorded (history: UsageHistory.record); cached reads are not.
+    failure it falls back to the last good result and reports the error alongside; the failure
+    of a slow check (Account.slow_check) stands for max_age too, any other is tried again by
+    the next call. Every fresh read is also recorded (history: UsageHistory.record); cached
+    reads are not.
     email: whose account it is, for a provider whose reader does not tell. It is saved with
     the usage, so the numbers never stand under the email of another login."""
 
@@ -230,11 +232,20 @@ class UsageService:
         if cached and not any(w.reset and self._cache.passed_since_saved(key, w.reset)
                               for w in cached.windows):
             return cached, None
+        failed = key + "-failed"  # the entry with the error of a slow check
+        if account.slow_check and not force:
+            error = self._cache.fresh(failed, self._max_age)
+            if error:
+                return self._last(key, ""), str(error)
         try:
             usage = self._readers[account.provider].read(account)
         except Exception as e:
+            if account.slow_check:
+                self._cache.save(failed, describe_error(e))
             # An API that did not answer in time is not asked, and waited for, a second time.
             return self._last(key, "" if timed_out(e) else self._email(account)), describe_error(e)
+        if account.slow_check and self._cache.load(failed):
+            self._cache.save(failed, None)
         self._history(key, usage)
         if not usage.email:
             usage = replace(usage, email=self._email(account))
