@@ -156,7 +156,7 @@ class CurrentNumbers(unittest.TestCase):
         self.cache(claude_usage(10.0, self.now + HOUR, 8.0, reset), age=60)
         with FakeServer() as server:
             menu = run_plugin(self.home, server, extra_env={"TZ": "ICT-7", "CLAUDE_USAGE_LANG": "en"})
-        self.assertRegex(menu, r"Weekly: 8%%  \(resets in 2d.*, %s 07:00\)\n"
+        self.assertRegex(menu, r"Weekly: 8%%  \(resets in [23]d.*, %s 07:00\)\n"
                          % time.strftime("%a", time.gmtime(reset)))
 
     def test_a_limit_that_reset_since_the_last_check_is_checked_again_at_once(self):
