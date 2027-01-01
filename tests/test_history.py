@@ -99,6 +99,23 @@ class HistoryTest(unittest.TestCase):
         self.assertLessEqual(os.path.getsize(self.history.path), 4000)
         self.assertEqual(self.lines()[-1]["key"], "k99")
 
+    def test_a_line_with_impossible_numbers_is_skipped_like_any_damaged_one(self):
+        self.history.record("k1", usage(5.0, T0 + 3600))
+        good = self.history.records()
+        line = '{"t": %s, "key": "k1", "kind": "5h", "name": "", "pct": %s, "reset": %s}\n'
+        bad = [line % values for values in (("1e999", 1, 0), (T0, "1e999", 0), (T0, "NaN", 0), (T0, 1, "1e999"),
+                                            (10 ** 17, 1, 0), (T0, 1, 10 ** 17), (-10 ** 17, 1, 0))]
+        with open(self.history.path, "r+", encoding="utf-8") as f:
+            lines = f.read()
+            f.seek(0)
+            f.write("".join(bad) + "[" * 100000 + "\n" + lines)  # a bad first line is read by every trim
+        five = Window(FIVE_HOUR, 5.0, T0 + 3600, FIVE_HOUR_SECONDS)
+        self.assertEqual(self.history.records(), good)
+        self.assertEqual(self.history.samples("k1", five), [(T0, 5.0)])
+        self.assertEqual(len(self.history.csv({}).splitlines()), 1 + len(good))
+        self.history.record("k1", usage(6.0, T0 + 3600))
+        self.assertEqual(len(self.lines()), 2 * len(good))  # and the bad lines are trimmed away
+
     def test_probes_that_end_together_trim_once_and_lose_nothing(self):
         # A trim reads the whole file; with a dozen accounts each one did, for 39 s and 900 MB.
         self.history.record("old", usage(1.0, T0 + 3600))

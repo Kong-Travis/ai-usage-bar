@@ -3269,6 +3269,7 @@ import os
 import threading
 import time
 from contextlib import suppress
+from math import isfinite
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 
@@ -3281,6 +3282,8 @@ HISTORY_MAX_BYTES = 64 * 1024 * 1024
 # Pace reads only the end of the file: far more than 90 minutes of samples for a dozen accounts.
 HISTORY_TAIL_BYTES = 512 * 1024
 HISTORY_CSV_COLUMNS = ("time", "account", "key", "kind", "name", "pct", "reset")
+# No time in the file is later: near the last year every OS can turn into a date (Windows: 3000).
+HISTORY_LAST_EPOCH = 32_000_000_000
 # Windows: the byte the writers lock, far past the end of the file so no read or write ever
 # touches it (Windows locks are mandatory) and below 2 GB for msvcrt.locking.
 HISTORY_LOCK_OFFSET = 0x7FFFFF00
@@ -3420,11 +3423,14 @@ def parse_history_lines(data: bytes) -> List[Dict[str, Any]]:
     for line in data.decode("utf-8", "replace").splitlines():
         try:
             r = json.loads(line)
-            out.append({"t": int(r["t"]), "key": str(r["key"]), "kind": str(r["kind"]),
-                        "name": str(r.get("name") or ""), "pct": float(r["pct"]),
-                        "reset": int(r.get("reset") or 0)})
-        except (ValueError, KeyError, TypeError, AttributeError):
+            r = {"t": int(r["t"]), "key": str(r["key"]), "kind": str(r["kind"]),
+                 "name": str(r.get("name") or ""), "pct": float(r["pct"]),
+                 "reset": int(r.get("reset") or 0)}
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
             continue
+        # JSON as Python reads it allows NaN and numbers too big for a percentage or a date.
+        if isfinite(r["pct"]) and all(0 <= r[k] <= HISTORY_LAST_EPOCH for k in ("t", "reset")):
+            out.append(r)
     return out
 
 
