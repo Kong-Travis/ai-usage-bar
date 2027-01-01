@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from dataclasses import dataclass
 from typing import Dict, List, Mapping, Tuple
 
@@ -126,6 +127,8 @@ class Services:
 def build(host: Host, clock: Clock = None, http: HttpClient = None,
           notifier: Notifier = None) -> Services:
     """notifier: how this frontend shows desktop notifications; none by default."""
+    if hasattr(time, "tzset"):  # not on Windows
+        time.tzset()  # a tray runs for weeks, and Linux reads the time zone only once by itself
     clock = clock or SystemClock()
     http = http or UrllibHttpClient()
     endpoints = Endpoints.from_env(host.env)

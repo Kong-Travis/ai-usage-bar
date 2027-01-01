@@ -324,6 +324,29 @@ class BuildTest(TempHome):
         os.symlink("/nowhere", os.path.join(self.home, ".nvm", "versions", "node", "v20", "bin"))
         self.assertEqual(build(self.host(LINUX), http=FakeHttp(FakeClock())).app.menu().title, "AI ?")
 
+    @unittest.skipUnless(hasattr(time, "tzset"), "no tzset")
+    def test_a_tray_that_keeps_running_follows_a_change_of_time_zone(self):
+        self.write(".config/claude-usage.conf", "keychain = off\nci = ~/t.txt\n")
+        self.write("t.txt", tok("CI"))
+        clock = FakeClock(1_800_000_000)  # Friday 2027-01-15 08:00 UTC
+
+        class Http(FakeHttp):
+            def request(self, *args, **kw):
+                r = super().request(*args, **kw)
+                r.headers[P + "7d-reset"] = str(int(clock.now()) + 3 * 86400)
+                return r
+
+        def weekly():  # what the tray's process does each minute
+            menu = build(self.host(LINUX), clock=clock, http=Http(clock)).app.menu()
+            return next(i.text for i in menu.items if i.text.startswith("Tuần: "))
+
+        self.addCleanup(time.tzset)
+        with mock.patch.dict(os.environ, {"TZ": "UTC0"}):
+            time.tzset()
+            self.assertIn("08:00 thứ Hai", weekly())
+            os.environ["TZ"] = "ICT-7"  # the process is not told
+            self.assertIn("15:00 thứ Hai", weekly())
+
     def test_build_without_any_account(self):
         self.write(".config/claude-usage.conf", "keychain = off\n")
         clock = FakeClock()
