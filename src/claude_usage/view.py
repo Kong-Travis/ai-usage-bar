@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import textwrap
 import time
 from dataclasses import dataclass
 from typing import Callable, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
@@ -47,6 +48,14 @@ class MenuItem:
 
 
 SEPARATOR = MenuItem(separator=True)
+# The menu is as wide as its longest line: about the longest fixed text (no_accounts_hint).
+MENU_LINE_CHARS = 105
+
+
+def note_items(text: str) -> List[MenuItem]:
+    """A small gray note of any length, e.g. an error: one item per line of the menu."""
+    return [MenuItem(line, color=GRAY, size=11)
+            for line in textwrap.wrap(text, MENU_LINE_CHARS, subsequent_indent="... ")]
 
 
 @dataclass(frozen=True)
@@ -208,7 +217,7 @@ class Presenter:
         if not tag:
             return []
         tr = self._tr
-        failed = [MenuItem(tr("update_failed", error=error), color=GRAY, size=11)] if error else []
+        failed = note_items(tr("update_failed", error=error)) if error else []
         return [
             MenuItem(tr("update_available", tag=tag, version=self._version), color=GREEN),
             MenuItem(tr("update_now"), action=Action(UPDATE)),
@@ -340,13 +349,13 @@ class Presenter:
                         color=CRIT_COLOR if t.status == SERVICE_TROUBLES[0] else WARN_COLOR,
                         icon=WARNING_ICON, action=Action(OPEN, t.url))
 
-    def last_week_item(self, r: AccountRow, limits: Sequence[LimitReport]) -> Optional[MenuItem]:
+    def last_week_items(self, r: AccountRow, limits: Sequence[LimitReport]) -> List[MenuItem]:
         """The peak of each limit and the hours at 100% over the last 7 days, and how much of
-        them was measured. None below an hour: it would only repeat the lines above."""
+        them was measured. Nothing below an hour: it would only repeat the lines above."""
         weeks = [(x, x.this_week) for x in limits if x.this_week]
         measured = max((s.hours_measured for _, s in weeks), default=0)
         if measured < 1:
-            return None
+            return []
         tr = self._tr
         # The summary may be older than the reading above it, and a peak is never below that one.
         now = {(w.kind, w.name): w.pct or 0 for w in r.usage.known(self._clock.now())} if r.usage else {}
@@ -356,8 +365,8 @@ class Presenter:
                       pct="%d" % round(max(s.peak, now.get((x.kind, x.name), 0))))
             hours = "%.1f" % s.hours_at_limit
             parts.append(text if hours == "0.0" else tr("last_week_at_limit", limit=text, hours=hours))
-        return MenuItem(tr("last_week", measured="%d" % round(measured), hours=REPORT_WEEK_HOURS,
-                           limits=", ".join(parts)), color=GRAY, size=11)
+        return note_items(tr("last_week", measured="%d" % round(measured), hours=REPORT_WEEK_HOURS,
+                             limits=", ".join(parts)))
 
     def account_items(self, r: AccountRow, last_week: Sequence[LimitReport] = ()) -> List[MenuItem]:
         u = r.usage
@@ -389,10 +398,8 @@ class Presenter:
             if r.error:
                 items.append(MenuItem(tr("stale_data"), color=GRAY, size=11))
         if r.error:
-            items.append(MenuItem(tr("error_line", error=r.error), color=GRAY, size=11))
-        week = self.last_week_item(r, last_week)
-        if week:
-            items.append(week)
+            items += note_items(tr("error_line", error=r.error))
+        items += self.last_week_items(r, last_week)
         shown = r.label not in self._hidden
         items.append(MenuItem(tr("show_in_bar"), checked=shown,
                               action=Action(HIDE_ACCOUNT if shown else SHOW_ACCOUNT, value=r.label)))

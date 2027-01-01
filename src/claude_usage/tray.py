@@ -17,7 +17,7 @@ from typing import Callable, List, Optional, Sequence
 from .i18n import Translator
 from .usage import describe_error
 from .view import (CHECK_UPDATE, COLORS, OPEN, QUIT, REFRESH, SETTINGS, UPDATE, Action, Menu, MenuItem,
-                   SEPARATOR)
+                   SEPARATOR, note_items)
 
 TRAY_REFRESH_SECONDS = 60
 
@@ -185,7 +185,7 @@ def loading_menu(tr: Translator) -> Menu:
 
 def error_menu(e: Exception, tr: Translator) -> Menu:
     return Menu("AI ?", None, False, None, (
-        MenuItem(tr("error_line", error=describe_error(e)), color="gray"),
+        *note_items(tr("error_line", error=describe_error(e))),
         MenuItem(tr("refresh_now"), action=Action(REFRESH)),
         SEPARATOR, quit_item(tr)))
 

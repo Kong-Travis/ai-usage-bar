@@ -10,6 +10,7 @@ from claude_usage.domain import (AGY, CLAUDE, CODEX, FIVE_HOUR, FIVE_HOUR_SECOND
                                  WEEKLY, AccountRow, Usage, Window)
 from fakes import claude_usage
 from claude_usage.i18n import Translator
+from claude_usage.report import LimitReport, PeriodStats
 from claude_usage.view import (CRIT_COLOR, GRAY, GREEN, LANGUAGE, OK_COLOR, OPEN, REFRESH, SEPARATOR, UPDATE,
                                WARN_COLOR, WARNING_ICON, Presenter, short_name)
 
@@ -329,6 +330,23 @@ class AccountItems(unittest.TestCase):
         texts = [i.text for i in presenter().account_items(row("C", None, error="Boom: x"))]
         self.assertIn("Lỗi: Boom: x", texts)
         self.assertNotIn("Số liệu cũ, lần cập nhật vừa rồi bị lỗi", texts)
+
+    def test_long_lines_go_on_in_the_next_item_and_lose_nothing(self):
+        # One item each made the menu 930 points wide; its widest fixed text takes 570.
+        error = "RuntimeError: HTTP 403: " + "Your organization has disabled this access --for now. " * 3
+        week = PeriodStats(100.0, 50.0, 12.5, 124.0)
+        limits = [LimitReport("k", kind, name, week, None)
+                  for name in ("Gemini", "Claude + GPT") for kind in (FIVE_HOUR, WEEKLY)]
+        items = presenter().account_items(row("Ag", usage(), error=error, provider=AGY), limits)
+        self.assertLessEqual(max(len(i.text) for i in items), 105)
+        for start, whole in (("Lỗi: ", "Lỗi: " + error.strip()), ("7 ngày qua", "Claude + GPT (tuần): 100% (12.5 giờ ở 100%)")):
+            first = next(n for n, i in enumerate(items) if i.text.startswith(start))
+            lines = [items[first].text]
+            while items[first + len(lines)].text.startswith("... "):  # never "--": a SwiftBar submenu
+                self.assertEqual(items[first + len(lines)].size, 11)
+                lines.append(items[first + len(lines)].text[4:])
+            self.assertGreater(len(lines), 1)
+            self.assertIn(whole, " ".join(lines))
 
     def test_a_pipe_in_an_error_stays_in_the_model_text(self):
         # The pipe is only escaped by the renderer (see test_xbar).

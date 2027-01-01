@@ -228,8 +228,8 @@ class ReloadTest(unittest.TestCase):
         menu = h.backend.shown[-1]
         self.assertEqual(menu.title, "AI ?")
         self.assertTrue(menu.items[0].text.startswith("Lỗi: ValueError: xxx"))
-        self.assertEqual(len(menu.items[0].text), len("Lỗi: ValueError: ") + 160)
-        self.assertEqual(menu.items[1].action.kind, REFRESH)
+        self.assertEqual(sum(i.text.count("x") for i in menu.items), 160)
+        self.assertEqual([i.action.kind for i in menu.items if i.action], [REFRESH, QUIT])
         self.assertEqual(menu.items[-1].action.kind, QUIT)
         h.controller.reload()
         self.assertEqual(h.backend.shown[-1].title, "C 1/2")
