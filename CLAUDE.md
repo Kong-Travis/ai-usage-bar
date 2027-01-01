@@ -147,5 +147,6 @@ The gray line was checked in a real SwiftBar 2.1.1 dropdown on 2026-12-29, befor
 | An error or a weekly summary goes on in a next line after 105 characters | One line made the menu 930 points wide; the widest fixed text takes about 570 |
 
 Measured with AppKit text sizes and rendered from real cached numbers on 2027-01-01; the opened dropdown in a
-real SwiftBar was not looked at, so do that before the release. A Windows tray keeps the time zone it started
-with until it is restarted (Python has no `tzset` there).
+real SwiftBar was not looked at, so do that before the release. Not checked on Windows: whether a running tray
+follows a change of time zone (`time.tzset`, which does it on Linux, is Unix only:
+https://docs.python.org/3.9/library/time.html#time.tzset, read 2027-01-01).
