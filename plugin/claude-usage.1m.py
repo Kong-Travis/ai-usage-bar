@@ -3255,10 +3255,10 @@ throughout: history that cannot be read or written never breaks the menu.
 Several processes write at once (SwiftBar's run every minute, the tray, --force), so each
 line goes out in one os.write on an O_APPEND descriptor, which POSIX never interleaves.
 Windows emulates O_APPEND as a seek and a write, so there the writers also take turns on a
-lock (history_append). The
-file is trimmed to HISTORY_KEEP_SECONDS once its first line is HISTORY_TRIM_AFTER_SECONDS
-old, or once it outgrows HISTORY_MAX_BYTES (a bad first line, a clock set back). A line
-another process appends during a trim can be lost, which costs one sample.
+lock (history_append). The file is trimmed to HISTORY_KEEP_SECONDS once its first line is
+HISTORY_TRIM_AFTER_SECONDS old, unreadable or from the future, or once it outgrows
+HISTORY_MAX_BYTES. A line another process appends during a trim can be lost, which costs one
+sample.
 """
 
 
@@ -3365,8 +3365,10 @@ class UsageHistory:
         with open(self.path, "rb") as f:
             first = parse_history_lines(f.readline())
             size = os.fstat(f.fileno()).st_size
-        old = not first or first[0]["t"] < now - HISTORY_TRIM_AFTER_SECONDS
-        if not old and size <= HISTORY_MAX_BYTES:
+        # A first line from the future (the clock was ahead) would never get old.
+        good = first and (now - HISTORY_TRIM_AFTER_SECONDS <= first[0]["t"]
+                          <= now + SAME_PERIOD_SECONDS)
+        if good and size <= HISTORY_MAX_BYTES:
             return
         with open(self.path, "rb") as f:  # line by line: the file may be HISTORY_MAX_BYTES long
             kept = [line for line in f for r in parse_history_lines(line)

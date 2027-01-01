@@ -116,6 +116,13 @@ class HistoryTest(unittest.TestCase):
         self.history.record("k1", usage(6.0, T0 + 3600))
         self.assertEqual(len(self.lines()), 2 * len(good))  # and the bad lines are trimmed away
 
+    def test_lines_written_while_the_clock_was_ahead_do_not_stop_the_trim(self):
+        self.clock.t = T0 + 365 * DAY
+        self.history.record("ahead", usage(1.0, T0 + 3600))
+        self.clock.t = T0  # the clock is right again
+        self.history.record("k1", usage(1.0, T0 + 3600))
+        self.assertEqual({r["key"] for r in self.lines()}, {"k1"})
+
     def test_probes_that_end_together_trim_once_and_lose_nothing(self):
         # A trim reads the whole file; with a dozen accounts each one did, for 39 s and 900 MB.
         self.history.record("old", usage(1.0, T0 + 3600))
