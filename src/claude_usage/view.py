@@ -81,6 +81,7 @@ def short_name(label: str, taken: Set[str], provider: str = CLAUDE) -> str:
     """
     prefix = SHORT_PREFIX.get(provider, "")
     base = re.sub(r"^%s[\s(_.-]*" % (provider if prefix else "claude"), "", label, flags=re.I)
+    base = re.sub(r"^\d+\)$", "", base)  # "claude (2)", the second "claude": AccountRegistry
     if prefix:
         first = base[:1].upper()
     else:

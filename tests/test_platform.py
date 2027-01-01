@@ -631,6 +631,43 @@ class LoginSwitchFlowTest(ClaudeDirsTest):
         self.assertEqual(self.redraw(force=True), ("C 10/30", "C: claude - new@x.y"))
 
 
+class SameNameFlowTest(ClaudeDirsTest):
+    """Two accounts found under one name, e.g. two tokens in one script."""
+
+    def setUp(self):
+        super().setUp()
+        self.write(".config/claude-usage.conf", "keychain = off\n")
+        self.write("bin/claude-any", "#!/bin/sh\ncase $1 in\n"
+                   "a) CLAUDE_CODE_OAUTH_TOKEN=%s claude ;;\nb) CLAUDE_CODE_OAUTH_TOKEN=%s claude ;;\nesac\n"
+                   % (tok("A"), tok("B")), 0o755)
+        self.clock = FakeClock()
+        outer = self
+
+        class Http(PerTokenHttp):
+            def request(self, url, method="GET", headers=None, body=None, timeout=15):
+                r = super().request(url, method, headers, body, timeout)
+                if (headers or {}).get("Authorization", "").endswith(tok("B")):
+                    r.headers[P + "5h-reset"] = str(outer.end_of_b)
+                return r
+
+        self.end_of_b = int(self.clock.now()) + 4 * 3600
+        self.http = Http(self.clock, {tok("A"): "0.95", tok("B"): "0.96"})
+
+    @unittest.skipIf(os.name == "nt", "scripts are found by their mode")
+    def test_each_alerts_once_and_can_be_hidden_alone(self):
+        notes = []
+        notifier = mock.Mock(notify=lambda title, body: notes.append(body))
+        for _ in range(3):
+            menu = build(self.host(LINUX), clock=self.clock, http=self.http, notifier=notifier).app.menu()
+            self.clock.t += 60
+        self.assertEqual(menu.title, "A 95/20  A2 96/20")
+        self.assertEqual(len(notes), 2, notes)
+        labels = [i.action.value for i in menu.items if i.action and i.action.kind == "hide_account"]
+        self.assertEqual(labels, ["claude-any", "claude-any (2)"])
+        self.write(".config/claude-usage.conf", "keychain = off\nhide = %s\n" % labels[1])
+        self.assertEqual(build(self.host(LINUX), clock=self.clock, http=self.http).app.menu().title, "A 95/20")
+
+
 class BrokenLoginFlowTest(ClaudeDirsTest):
     def test_a_login_with_a_null_token_keeps_the_other_accounts_in_the_menu(self):
         self.write(".config/claude-usage.conf", "work = ~/t.txt\n")

@@ -412,6 +412,11 @@ class ShortName(unittest.TestCase):
         got = [short_name(l, taken) for l in ("claude", "claude-ci", "calc", "claude_cd", "work", "wolf")]
         self.assertEqual(got, ["C", "C2", "C3", "C4", "W", "W2"])
 
+    def test_a_second_account_of_the_same_name_keeps_the_letter(self):
+        taken = {"C", "Cx"}
+        self.assertEqual(short_name("claude (2)", taken), "C2")
+        self.assertEqual(short_name("codex (2)", taken, CODEX), "Cx2")
+
     def test_empty_label(self):
         self.assertEqual(short_name("", set()), "?")
 

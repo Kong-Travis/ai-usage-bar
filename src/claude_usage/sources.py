@@ -519,13 +519,14 @@ class FallbackSource:
 
 class AccountRegistry:
     """All accounts from every source, in source order, without duplicates.
-    A source that fails (no keychain, unreadable file) is skipped."""
+    A source that fails (no keychain, unreadable file) is skipped. Labels are unique, because
+    the hide setting and the alerts go by them: a second "work" becomes "work (2)"."""
 
     def __init__(self, sources: Sequence[AccountSource]):
         self._sources = sources
 
     def accounts(self) -> List[Account]:
-        seen, result = set(), []
+        seen, labels, result = set(), set(), []
         for source in self._sources:
             try:
                 found = source.accounts()
@@ -534,5 +535,10 @@ class AccountRegistry:
             for acc in found:
                 if acc.identity not in seen:
                     seen.add(acc.identity)
+                    name, n = acc.label, 2
+                    while acc.label in labels:
+                        acc.label = "%s (%d)" % (name, n)
+                        n += 1
+                    labels.add(acc.label)
                     result.append(acc)
         return result
