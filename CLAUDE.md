@@ -136,3 +136,16 @@ read 2026-12-29:
 | The weekly summary (`--report`, one gray line per account in the menu) says how many hours were measured | It showed "0.0 hours at 100%" for a week with 23 minutes of readings |
 
 The gray line was checked in a real SwiftBar 2.1.1 dropdown on 2026-12-29, before v1.5.0: one row per account, not cut.
+
+### 2027-01-01
+
+| Choice | Why |
+|---|---|
+| A reset more than a day away also says its weekday and local hour, in the menu only | "In 2d 21h" had to be worked out. The status line and the notifications keep the countdown alone |
+| A second account of the same name is called "name (2)" | The alerts and the hide setting go by the name: two such accounts past 90% notified again on every redraw |
+| History lines carry a short hash of the login's email; the last 7 days and the pace use the last login only | After a login switch in one folder the new email stood over the old account's peaks. Lines without the hash count for any login |
+| An error or a weekly summary goes on in a next line after 105 characters | One line made the menu 930 points wide; the widest fixed text takes about 570 |
+
+Measured with AppKit text sizes and rendered from real cached numbers on 2027-01-01; the opened dropdown in a
+real SwiftBar was not looked at, so do that before the release. A Windows tray keeps the time zone it started
+with until it is restarted (Python has no `tzset` there).
