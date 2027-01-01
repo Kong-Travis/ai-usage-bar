@@ -246,9 +246,9 @@ class UsageService:
             return self._last(key, "" if timed_out(e) else self._email(account)), describe_error(e)
         if account.slow_check and self._cache.load(failed):
             self._cache.save(failed, None)
-        self._history(key, usage)
         if not usage.email:
             usage = replace(usage, email=self._email(account))
+        self._history(key, usage)
         if usage.partial:
             usage = self._with_last_model_windows(key, usage)
         self._cache.save(key, usage.to_dict())

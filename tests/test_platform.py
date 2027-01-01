@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 
 from claude_usage import platform_setup
-from claude_usage.domain import ClaudeSession
+from claude_usage.domain import ClaudeSession, Window
 from claude_usage.infra import HttpResponse, UrllibHttpClient
 from claude_usage.platform_setup import (LINUX, MACOS, WINDOWS, Host, build, build_claude_sources,
                                          detect_os)
@@ -626,18 +626,43 @@ class LoginSwitchFlowTest(ClaudeDirsTest):
         self.assertEqual(self.redraw(force=True), ("C 95/20/70", "C: claude - old@x.y"))
         self.login(".claude", "NEW")
 
-    def redraw(self, force=False):
+    def menu(self, force=False):
         env = {"CLAUDE_USAGE_API": self.server.url, "CLAUDE_USAGE_GITHUB": self.server.url,
                "CLAUDE_USAGE_STATUS": self.server.url}
         app = build(self.host(LINUX, env)).app
         if force:
             app.refresh()
-        menu = app.menu()
+        return app.menu()
+
+    def redraw(self, force=False):
+        menu = self.menu(force)
         return menu.title, next(i.text for i in menu.items if i.text.startswith("C: "))
 
     def test_the_email_changes_together_with_the_numbers(self):
         self.assertEqual(self.redraw(), ("C 95/20/70", "C: claude - old@x.y"))  # from the cache
         self.assertEqual(self.redraw(force=True), ("C 10/30", "C: claude - new@x.y"))
+
+    def test_the_last_7_days_and_the_pace_are_those_of_the_login_shown(self):
+        # Measured under the old login for two hours.
+        path = os.path.join(self.home, ".cache", "claude-usage", "history.jsonl")
+        with open(path, encoding="utf-8") as f:
+            old = json.loads(f.readline())
+        now = int(time.time())
+        with open(path, "w", encoding="utf-8") as f:
+            for minutes in range(120, 0, -5):
+                f.write(json.dumps(dict(old, t=now - minutes * 60)) + "\n")
+
+        def last_week():
+            return [i.text for i in self.menu().items if i.text.startswith("7 ngày qua")]
+
+        os.remove(os.path.join(self.home, ".cache", "claude-usage", "last-week.json"))
+        self.assertEqual(last_week(), ["7 ngày qua (đo được 2/168 giờ), cao nhất: 5 giờ: 95%"])
+        self.redraw(force=True)  # reads the new login, within the hour the summary is kept
+        self.assertEqual(last_week(), [])
+        history = build(self.host(LINUX)).history
+        key = old["key"]
+        self.assertEqual([pct for _, pct in history.samples(key, Window("5h", 10.0, old["reset"]))], [10.0])
+        self.assertEqual(len(history.records()), 24 + 2)  # --history still lists every reading
 
     def test_a_refused_new_login_does_not_show_the_old_account(self):
         self.server.plans["NEW"].status = 403

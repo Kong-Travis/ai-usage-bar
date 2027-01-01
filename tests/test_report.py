@@ -57,6 +57,11 @@ class ReportTest(unittest.TestCase):
         self.assertEqual((stats.peak, stats.average, stats.hours_at_limit), (1.0, 1.0, 0.0))
         self.assertIsNone(period_stats(readings[:1], NOW - DAY, NOW + 1))
 
+    def test_readings_of_an_unknown_login_count_and_those_of_an_earlier_login_do_not(self):
+        records = [dict(rec(7200, 99.0), login="old"), rec(3600, 40.0), dict(rec(1800, 20.0), login="new")]
+        (row,) = weekly_report(records, NOW)
+        self.assertEqual((row.this_week.peak, row.this_week.hours_measured), (40.0, 0.5))
+
     def test_table_lists_each_account_and_marks_what_is_missing(self):
         records = [rec(3600, 50.0, key="a"), rec(3600, 70.0, key="b", kind="7d", name="Fable"),
                    rec(8 * DAY, 10.0, key="b", kind="7d", name="Fable")]

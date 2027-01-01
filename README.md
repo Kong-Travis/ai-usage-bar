@@ -120,7 +120,8 @@ distribution.
   100% and the hours that were measured at all over the last 7 days, next to the 7 days before.
   Each reading counts for the time up to the next one, at most 15 minutes, so a sleeping Mac is
   not counted as time at the limit but as time not measured. Under each account the menu sums up
-  the last 7 days the same way, renewed once an hour, once at least an hour was measured.
+  the last 7 days the same way, renewed once an hour, once at least an hour was measured. After
+  another account logs in to the same folder, only the readings of the new one count.
 - On Linux and Windows a Claude browser login can expire while `claude` is not running; the menu
   then says so, and opening `claude` once renews it.
 - Too many accounts in the bar? Untick "Hiện trên thanh menu" / "Show in the menu bar" under an

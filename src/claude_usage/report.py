@@ -6,7 +6,8 @@ from __future__ import annotations
 from dataclasses import astuple, dataclass
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from .domain import Clock, Window
+from .domain import AccountRow, Clock, Window
+from .history import login_mark, of_last_login
 from .i18n import Translator
 from .infra import JsonCache
 
@@ -71,11 +72,12 @@ def period_stats(readings: Sequence[Reading], start: float, end: float) -> Optio
 
 def weekly_report(records: Sequence[Mapping], now: float) -> List[LimitReport]:
     """records: UsageHistory.records(). One row per account limit seen in the last 14 days,
-    accounts in the order of their first line, then 5-hour before weekly, then by name."""
+    accounts in the order of their first line, then 5-hour before weekly, then by name. Only
+    the last login of an account counts."""
     week = REPORT_DAYS * 86400
     series: Dict[Tuple[str, str, str], List[Reading]] = {}
     order: Dict[str, int] = {}
-    for r in sorted(records, key=lambda r: r["t"]):
+    for r in of_last_login(sorted(records, key=lambda r: r["t"])):
         order.setdefault(r["key"], len(order))
         series.setdefault((r["key"], r["kind"], r["name"]), []).append(
             (r["t"], r["pct"], r["reset"]))
@@ -101,16 +103,19 @@ class LastWeek:
         self._clock = clock
         self._max_age = max_age
 
-    def by_account(self) -> Dict[str, List[LimitReport]]:
-        """cache_key -> its limits with a reading in the last 7 days (week_before is not set)."""
+    def by_account(self, rows: Sequence[AccountRow]) -> Dict[str, List[LimitReport]]:
+        """cache_key -> its limits with a reading in the last 7 days (week_before is not set).
+        rows: the accounts shown; another login in one of them makes the saved summary old."""
+        logins = {r.key: login_mark(r.usage.email) for r in rows if r.usage}
         saved = self._cache.fresh(LAST_WEEK_CACHE, self._max_age)
         try:
-            return self._grouped(saved)
-        except (TypeError, ValueError):  # missing, or written by another version
+            if saved["logins"] == logins:
+                return self._grouped(saved["limits"])
+        except (KeyError, TypeError, ValueError):  # missing, or written by another version
             pass
         saved = [[r.key, r.kind, r.name, astuple(r.this_week)]
                  for r in weekly_report(self._records(), self._clock.now()) if r.this_week]
-        self._cache.save(LAST_WEEK_CACHE, saved)
+        self._cache.save(LAST_WEEK_CACHE, {"logins": logins, "limits": saved})
         return self._grouped(saved)
 
     @staticmethod

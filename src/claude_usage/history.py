@@ -14,6 +14,7 @@ sample.
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import os
@@ -21,7 +22,7 @@ import threading
 import time
 from contextlib import suppress
 from math import isfinite
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from .domain import SAME_PERIOD_SECONDS, Clock, Usage, Window
 from .pace import Pace, Sample, project_pace
@@ -55,8 +56,9 @@ class UsageHistory:
     def record(self, key: str, usage: Usage) -> None:
         """Append one line per limit of a fresh probe (cache_key key)."""
         now = int(self._clock.now())
+        login = {"login": login_mark(usage.email)} if usage.email else {}
         lines = [json.dumps({"t": now, "key": key, "kind": w.kind, "name": w.name,
-                             "pct": w.pct, "reset": w.reset}, separators=(",", ":")) + "\n"
+                             "pct": w.pct, "reset": w.reset, **login}, separators=(",", ":")) + "\n"
                  for w in usage.windows if w.pct is not None]
         self._series = None  # read again with this probe in it
         try:
@@ -109,7 +111,7 @@ class UsageHistory:
             return series
         if size > HISTORY_TAIL_BYTES:
             data = data[data.find(b"\n") + 1:]  # the first line is cut
-        for r in parse_history_lines(data):
+        for r in of_last_login(parse_history_lines(data)):
             series.setdefault((r["key"], r["kind"], r["name"]), []).append(
                 (r["t"], r["pct"], r["reset"]))
         return series
@@ -180,13 +182,26 @@ def parse_history_lines(data: bytes) -> List[Dict[str, Any]]:
             r = json.loads(line)
             r = {"t": int(r["t"]), "key": str(r["key"]), "kind": str(r["kind"]),
                  "name": str(r.get("name") or ""), "pct": float(r["pct"]),
-                 "reset": int(r.get("reset") or 0)}
+                 "reset": int(r.get("reset") or 0), "login": str(r.get("login") or "")}
         except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
             continue
         # JSON as Python reads it allows NaN and numbers too big for a percentage or a date.
         if isfinite(r["pct"]) and all(0 <= r[k] <= HISTORY_LAST_EPOCH for k in ("t", "reset")):
             out.append(r)
     return out
+
+
+def login_mark(email: str) -> str:
+    """Tells the logins of one folder apart in the history without writing the email there."""
+    return hashlib.sha256(email.encode("utf-8")).hexdigest()[:8] if email else ""
+
+
+def of_last_login(records: Sequence[Mapping[str, Any]]) -> List[Mapping[str, Any]]:
+    """The records (oldest first) without those of an earlier login: another account logged in
+    to the same folder has the same key. A line without a mark (the email was not known, or an
+    earlier version wrote it) counts for any login."""
+    last = {r["key"]: r["login"] for r in records if r.get("login")}
+    return [r for r in records if not r.get("login") or r["login"] == last[r["key"]]]
 
 
 def local_time(epoch: float) -> str:

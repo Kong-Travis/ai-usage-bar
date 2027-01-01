@@ -59,7 +59,8 @@ class UsageApp:
                  mapper: Callable[[Callable, Iterable], List] = map_parallel,
                  alerts: Callable[[Sequence[AccountRow]], None] = lambda rows: None,
                  trouble: Callable[..., Optional[ServiceTrouble]] = lambda provider, force=False: None,
-                 last_week: Callable[[], Mapping[str, Sequence[LimitReport]]] = dict):
+                 last_week: Callable[[Sequence[AccountRow]],
+                                     Mapping[str, Sequence[LimitReport]]] = lambda rows: {}):
         """alerts: shown the fresh rows of every menu, to notify when a limit gets close.
         trouble: provider -> what its status page reports (ServiceStatus.trouble).
         last_week: the last 7 days of each account (LastWeek.by_account), asked after the probes."""
@@ -140,7 +141,7 @@ class UsageApp:
                                        up_to_date=tag is not None and not newer,
                                        troubles=troubles,
                                        update_error=self._releases.update_error(),
-                                       last_week=self._last_week() if rows else {})
+                                       last_week=self._last_week(rows) if rows else {})
 
     def refresh(self) -> None:
         """Probe every account and ask their status pages now, ignoring the cache."""

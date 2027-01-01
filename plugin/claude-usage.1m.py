@@ -664,6 +664,341 @@ class AgyReader:
         return Usage(tuple(windows))
 
 
+# ---------- claude_usage/pace.py ----------
+
+"""Pace of a limit: is it on track to run out before it resets? Pure maths, no I/O."""
+
+
+from dataclasses import dataclass
+from typing import Callable, Optional, Sequence, Tuple
+
+
+# No projection until this much of the window has passed: the larger of 15 minutes and 10% of
+# the window (30 minutes of a 5-hour window, about 17 hours of a week). Earlier, one burst of
+# work is most of the elapsed time, so the straight-line rate swings wildly between probes and
+# would warn about nothing; a week also needs most of a day before nights and idle hours count.
+PACE_MIN_ELAPSED_SECONDS = 15 * 60
+PACE_MIN_ELAPSED_SHARE = 0.10
+# The recent rate: the change over the samples of the last PACE_RECENT_SECONDS, once they are
+# at least PACE_RECENT_MIN_SAMPLES (the current one included) spanning PACE_RECENT_MIN_SPAN.
+# It is trusted for the next PACE_RECENT_HORIZON only; after that the window's own average
+# holds, so one busy hour of a weekly window is not projected over the nights ahead.
+PACE_RECENT_SECONDS = 90 * 60
+PACE_RECENT_MIN_SPAN = 60 * 60
+PACE_RECENT_MIN_SAMPLES = 3
+PACE_RECENT_HORIZON = 5 * 3600
+
+# (epoch, % used) of one window in its current period, oldest first.
+Sample = Tuple[float, float]
+
+
+@dataclass(frozen=True)
+class Pace:
+    """exhausted: the limit is used up (pct >= 100).
+    run_out_at: epoch when the current rate reaches 100%, None when it lasts until the reset
+    (or the limit is already exhausted).
+    projected: % used at the reset if the rate holds, None when exhausted."""
+    exhausted: bool
+    run_out_at: Optional[float] = None
+    projected: Optional[float] = None
+
+
+def project_pace(w: Window, now: float, samples: Sequence[Sample] = ()) -> Optional[Pace]:
+    """The pace of window w at time now, or None when the data cannot tell: no percentage,
+    unknown reset or length, a window that has already rolled over, or too little elapsed
+    and too few recent samples.
+
+    samples: the window's earlier readings in this period (UsageHistory). With enough recent
+    ones, the recent rate drives the next PACE_RECENT_HORIZON and the average the rest, so a
+    burst that has stopped no longer warns and one that has just started does."""
+    if w.pct is None or not w.reset or not w.seconds or w.reset <= now:
+        return None
+    if w.pct >= 100:
+        return Pace(exhausted=True)
+    if w.pct <= 0:
+        return None
+    elapsed = w.seconds - (w.reset - now)
+    average = None  # % per second since the window started
+    if PACE_MIN_ELAPSED_SECONDS <= elapsed and PACE_MIN_ELAPSED_SHARE * w.seconds <= elapsed:
+        average = w.pct / elapsed  # elapsed past the window length is bad data: no average
+    recent = recent_rate(samples, w.pct, now)
+    if recent is None:
+        if average is None:
+            return None
+        recent = average
+    left = w.reset - now
+    near = min(left, PACE_RECENT_HORIZON)
+    # Too early for an average: only the near term is projected.
+    far_rate = average if average is not None else 0.0
+    at_horizon = w.pct + recent * near
+    if recent > 0 and at_horizon >= 100:
+        run_out_at = now + (100 - w.pct) / recent
+    elif far_rate > 0 and left > near:
+        run_out_at = now + near + (100 - at_horizon) / far_rate
+    else:
+        run_out_at = None
+    projected = at_horizon + far_rate * (left - near)
+    return Pace(False, run_out_at if run_out_at is not None and run_out_at < w.reset else None,
+                projected)
+
+
+def recent_rate(samples: Sequence[Sample], pct: float, now: float) -> Optional[float]:
+    """% per second from the oldest sample of the last PACE_RECENT_SECONDS to pct now, or
+    None when there are too few samples or they span too little time. Never negative."""
+    recent = [s for s in samples if now - PACE_RECENT_SECONDS <= s[0] <= now]
+    if len(recent) < PACE_RECENT_MIN_SAMPLES:
+        return None
+    t0, pct0 = min(recent)
+    if now - t0 < PACE_RECENT_MIN_SPAN:
+        return None
+    return max(0.0, (pct - pct0) / (now - t0))
+
+
+def most_room(rows: Sequence[AccountRow], now: float,
+              pace_of: Callable[[AccountRow, Window], Optional[Pace]]) -> Optional[AccountRow]:
+    """The Claude account with the most room left, None when none has any.
+
+    Each account is ranked by its tightest plan-wide limit: the % it reaches by the reset at
+    the current pace (pace_of), or the % used now while there is no pace yet; a limit that has
+    already reset counts as 0. Lowest wins, in whole percent so that a second of jitter in the
+    reset times cannot reorder equal accounts; ties go to the earlier row. Left out: other
+    providers (Codex, Antigravity), rows without numbers or with an error (old numbers), and
+    accounts with a plan-wide limit used up. Per-model limits (Fable) bound one model, not the
+    account, so they do not count."""
+    best, best_rank = None, None
+    for row in rows:
+        if row.provider != CLAUDE or row.usage is None or row.error:
+            continue
+        pressures = []
+        for w in row.usage.windows:
+            if w.name or w.pct is None:
+                continue
+            if w.ended(now):
+                pressures.append(0.0)
+                continue
+            if w.pct >= 100:
+                break  # used up
+            pace = pace_of(row, w)
+            pressures.append(pace.projected if pace and pace.projected is not None else w.pct)
+        else:
+            if pressures:
+                rank = (round(max(pressures)),
+                        round(max(w.pct or 0 for w in row.usage.windows if not w.name)))
+                if best_rank is None or rank < best_rank:
+                    best, best_rank = row, rank
+    return best
+
+
+# ---------- claude_usage/history.py ----------
+
+"""Local usage history: every probe's numbers, one JSON line per limit, in
+~/.cache/claude-usage/history.jsonl. It gives pace the recent rate (pace.recent_rate),
+--history its CSV, and --report and the menu's last 7 days their numbers. Best effort
+throughout: history that cannot be read or written never breaks the menu.
+
+Several processes write at once (SwiftBar's run every minute, the tray, --force), so each
+line goes out in one os.write on an O_APPEND descriptor, which POSIX never interleaves.
+Windows emulates O_APPEND as a seek and a write, so there the writers also take turns on a
+lock (history_append). The file is trimmed to HISTORY_KEEP_SECONDS once its first line is
+HISTORY_TRIM_AFTER_SECONDS old, unreadable or from the future, or once it outgrows
+HISTORY_MAX_BYTES. A line another process appends during a trim can be lost, which costs one
+sample.
+"""
+
+
+import csv
+import hashlib
+import io
+import json
+import os
+import threading
+import time
+from contextlib import suppress
+from math import isfinite
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+
+
+HISTORY_FILE = "history.jsonl"
+# Two full weeks, so --report can set the last 7 days against the 7 before.
+HISTORY_KEEP_SECONDS = 15 * 86400
+HISTORY_TRIM_AFTER_SECONDS = 16 * 86400
+# About twice what a dozen accounts write in that time; a trim over it keeps at most half of it.
+HISTORY_MAX_BYTES = 64 * 1024 * 1024
+# Pace reads only the end of the file: far more than 90 minutes of samples for a dozen accounts.
+HISTORY_TAIL_BYTES = 512 * 1024
+HISTORY_CSV_COLUMNS = ("time", "account", "key", "kind", "name", "pct", "reset")
+# No time in the file is later: near the last year every OS can turn into a date (Windows: 3000).
+HISTORY_LAST_EPOCH = 32_000_000_000
+# Windows: the byte the writers lock, far past the end of the file so no read or write ever
+# touches it (Windows locks are mandatory) and below 2 GB for msvcrt.locking.
+HISTORY_LOCK_OFFSET = 0x7FFFFF00
+
+# Lines of one window: (key, kind, name) -> [(t, pct, reset)].
+Series = Dict[Tuple[str, str, str], List[Tuple[float, float, int]]]
+
+
+class UsageHistory:
+    def __init__(self, directory: str, clock: Clock):
+        self.path = os.path.join(directory, HISTORY_FILE)
+        self._clock = clock
+        self._series: Optional[Series] = None
+        self._writing = threading.Lock()
+
+    def record(self, key: str, usage: Usage) -> None:
+        """Append one line per limit of a fresh probe (cache_key key)."""
+        now = int(self._clock.now())
+        login = {"login": login_mark(usage.email)} if usage.email else {}
+        lines = [json.dumps({"t": now, "key": key, "kind": w.kind, "name": w.name,
+                             "pct": w.pct, "reset": w.reset, **login}, separators=(",", ":")) + "\n"
+                 for w in usage.windows if w.pct is not None]
+        self._series = None  # read again with this probe in it
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            with self._writing:  # one trim for all the probes that end together, not one each
+                history_append(self.path, lines)
+                self._trim(now)
+        except OSError:
+            pass
+
+    def samples(self, key: str, w: Window) -> List[Sample]:
+        """(t, pct) of window w of account key in w's period, oldest first."""
+        if self._series is None:
+            self._series = self._load_tail()
+        return sorted((t, pct) for t, pct, reset in self._series.get((key, w.kind, w.name), ())
+                      if abs(reset - w.reset) < SAME_PERIOD_SECONDS)
+
+    def pace(self, key: str, w: Window) -> Optional[Pace]:
+        """project_pace with this window's history: the pace the menu, the notifications and
+        the most-room suggestion all use."""
+        return project_pace(w, self._clock.now(), self.samples(key, w))
+
+    def records(self) -> List[Dict[str, Any]]:
+        """Every line still on disk, oldest first; unreadable lines are skipped."""
+        try:
+            with open(self.path, "rb") as f:
+                return parse_history_lines(f.read())
+        except OSError:
+            return []
+
+    def csv(self, labels: Mapping[str, str]) -> str:
+        """--history: one CSV row per line, with local times and the account label (labels:
+        cache_key -> label) when the account is still around."""
+        out = io.StringIO()
+        writer = csv.writer(out, lineterminator="\n")
+        writer.writerow(HISTORY_CSV_COLUMNS)
+        for r in self.records():
+            writer.writerow([local_time(r["t"]), labels.get(r["key"], ""), r["key"], r["kind"],
+                             r["name"], r["pct"], local_time(r["reset"]) if r["reset"] else ""])
+        return out.getvalue()
+
+    def _load_tail(self) -> Series:
+        series: Series = {}
+        try:
+            with open(self.path, "rb") as f:
+                size = f.seek(0, os.SEEK_END)
+                f.seek(max(0, size - HISTORY_TAIL_BYTES))
+                data = f.read()
+        except OSError:
+            return series
+        if size > HISTORY_TAIL_BYTES:
+            data = data[data.find(b"\n") + 1:]  # the first line is cut
+        for r in of_last_login(parse_history_lines(data)):
+            series.setdefault((r["key"], r["kind"], r["name"]), []).append(
+                (r["t"], r["pct"], r["reset"]))
+        return series
+
+    def _trim(self, now: int) -> None:
+        with open(self.path, "rb") as f:
+            first = parse_history_lines(f.readline())
+            size = os.fstat(f.fileno()).st_size
+        # A first line from the future (the clock was ahead) would never get old.
+        good = first and (now - HISTORY_TRIM_AFTER_SECONDS <= first[0]["t"]
+                          <= now + SAME_PERIOD_SECONDS)
+        if good and size <= HISTORY_MAX_BYTES:
+            return
+        with open(self.path, "rb") as f:  # line by line: the file may be HISTORY_MAX_BYTES long
+            kept = [line for line in f for r in parse_history_lines(line)
+                    if now - HISTORY_KEEP_SECONDS <= r["t"] <= now + SAME_PERIOD_SECONDS]
+        if size > HISTORY_MAX_BYTES:  # keep the newest lines, up to half of it
+            room = HISTORY_MAX_BYTES // 2
+            for i in range(len(kept) - 1, -1, -1):
+                room -= len(kept[i])
+                if room < 0:
+                    kept = kept[i + 1:]
+                    break
+        # Per thread too: the tray builds a new UsageHistory for each redraw and refresh.
+        tmp = "%s.%d.%d.tmp" % (self.path, os.getpid(), threading.get_ident())
+        try:
+            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
+            with os.fdopen(os.open(tmp, flags, 0o600), "wb") as f:  # private, as history_append
+                f.writelines(kept)
+            os.replace(tmp, self.path)
+        except OSError:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
+def history_append(path: str, lines: List[str]) -> None:
+    """Append lines to path, each in one write; raises OSError."""
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags, 0o600)
+    try:
+        if os.name != "nt":
+            for line in lines:
+                os.write(fd, line.encode("utf-8"))
+            if os.fstat(fd).st_mode & 0o077:  # the trim of an earlier version left it 0644
+                with suppress(OSError):  # another owner, or a disk without file modes
+                    os.fchmod(fd, 0o600)
+            return
+        import msvcrt  # Windows only
+        os.lseek(fd, HISTORY_LOCK_OFFSET, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_LOCK, 1)  # retries for about 10 s, then OSError
+        try:
+            for line in lines:
+                os.write(fd, line.encode("utf-8"))  # O_APPEND: the runtime seeks to the end
+        finally:
+            os.lseek(fd, HISTORY_LOCK_OFFSET, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    finally:
+        os.close(fd)
+
+
+def parse_history_lines(data: bytes) -> List[Dict[str, Any]]:
+    """The valid lines of history.jsonl, as written by UsageHistory.record."""
+    out = []
+    for line in data.decode("utf-8", "replace").splitlines():
+        try:
+            r = json.loads(line)
+            r = {"t": int(r["t"]), "key": str(r["key"]), "kind": str(r["kind"]),
+                 "name": str(r.get("name") or ""), "pct": float(r["pct"]),
+                 "reset": int(r.get("reset") or 0), "login": str(r.get("login") or "")}
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+            continue
+        # JSON as Python reads it allows NaN and numbers too big for a percentage or a date.
+        if isfinite(r["pct"]) and all(0 <= r[k] <= HISTORY_LAST_EPOCH for k in ("t", "reset")):
+            out.append(r)
+    return out
+
+
+def login_mark(email: str) -> str:
+    """Tells the logins of one folder apart in the history without writing the email there."""
+    return hashlib.sha256(email.encode("utf-8")).hexdigest()[:8] if email else ""
+
+
+def of_last_login(records: Sequence[Mapping[str, Any]]) -> List[Mapping[str, Any]]:
+    """The records (oldest first) without those of an earlier login: another account logged in
+    to the same folder has the same key. A line without a mark (the email was not known, or an
+    earlier version wrote it) counts for any login."""
+    last = {r["key"]: r["login"] for r in records if r.get("login")}
+    return [r for r in records if not r.get("login") or r["login"] == last[r["key"]]]
+
+
+def local_time(epoch: float) -> str:
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(epoch))
+
+
 # ---------- claude_usage/i18n.py ----------
 
 """User-facing text in Vietnamese (default) and English.
@@ -875,11 +1210,12 @@ def period_stats(readings: Sequence[Reading], start: float, end: float) -> Optio
 
 def weekly_report(records: Sequence[Mapping], now: float) -> List[LimitReport]:
     """records: UsageHistory.records(). One row per account limit seen in the last 14 days,
-    accounts in the order of their first line, then 5-hour before weekly, then by name."""
+    accounts in the order of their first line, then 5-hour before weekly, then by name. Only
+    the last login of an account counts."""
     week = REPORT_DAYS * 86400
     series: Dict[Tuple[str, str, str], List[Reading]] = {}
     order: Dict[str, int] = {}
-    for r in sorted(records, key=lambda r: r["t"]):
+    for r in of_last_login(sorted(records, key=lambda r: r["t"])):
         order.setdefault(r["key"], len(order))
         series.setdefault((r["key"], r["kind"], r["name"]), []).append(
             (r["t"], r["pct"], r["reset"]))
@@ -905,16 +1241,19 @@ class LastWeek:
         self._clock = clock
         self._max_age = max_age
 
-    def by_account(self) -> Dict[str, List[LimitReport]]:
-        """cache_key -> its limits with a reading in the last 7 days (week_before is not set)."""
+    def by_account(self, rows: Sequence[AccountRow]) -> Dict[str, List[LimitReport]]:
+        """cache_key -> its limits with a reading in the last 7 days (week_before is not set).
+        rows: the accounts shown; another login in one of them makes the saved summary old."""
+        logins = {r.key: login_mark(r.usage.email) for r in rows if r.usage}
         saved = self._cache.fresh(LAST_WEEK_CACHE, self._max_age)
         try:
-            return self._grouped(saved)
-        except (TypeError, ValueError):  # missing, or written by another version
+            if saved["logins"] == logins:
+                return self._grouped(saved["limits"])
+        except (KeyError, TypeError, ValueError):  # missing, or written by another version
             pass
         saved = [[r.key, r.kind, r.name, astuple(r.this_week)]
                  for r in weekly_report(self._records(), self._clock.now()) if r.this_week]
-        self._cache.save(LAST_WEEK_CACHE, saved)
+        self._cache.save(LAST_WEEK_CACHE, {"logins": logins, "limits": saved})
         return self._grouped(saved)
 
     @staticmethod
@@ -1935,9 +2274,9 @@ class UsageService:
             return self._last(key, "" if timed_out(e) else self._email(account)), describe_error(e)
         if account.slow_check and self._cache.load(failed):
             self._cache.save(failed, None)
-        self._history(key, usage)
         if not usage.email:
             usage = replace(usage, email=self._email(account))
+        self._history(key, usage)
         if usage.partial:
             usage = self._with_last_model_windows(key, usage)
         self._cache.save(key, usage.to_dict())
@@ -2109,131 +2448,6 @@ class SelfUpdater:
         os.chmod(tmp, 0o755)
         os.replace(tmp, self._target)
         return True
-
-
-# ---------- claude_usage/pace.py ----------
-
-"""Pace of a limit: is it on track to run out before it resets? Pure maths, no I/O."""
-
-
-from dataclasses import dataclass
-from typing import Callable, Optional, Sequence, Tuple
-
-
-# No projection until this much of the window has passed: the larger of 15 minutes and 10% of
-# the window (30 minutes of a 5-hour window, about 17 hours of a week). Earlier, one burst of
-# work is most of the elapsed time, so the straight-line rate swings wildly between probes and
-# would warn about nothing; a week also needs most of a day before nights and idle hours count.
-PACE_MIN_ELAPSED_SECONDS = 15 * 60
-PACE_MIN_ELAPSED_SHARE = 0.10
-# The recent rate: the change over the samples of the last PACE_RECENT_SECONDS, once they are
-# at least PACE_RECENT_MIN_SAMPLES (the current one included) spanning PACE_RECENT_MIN_SPAN.
-# It is trusted for the next PACE_RECENT_HORIZON only; after that the window's own average
-# holds, so one busy hour of a weekly window is not projected over the nights ahead.
-PACE_RECENT_SECONDS = 90 * 60
-PACE_RECENT_MIN_SPAN = 60 * 60
-PACE_RECENT_MIN_SAMPLES = 3
-PACE_RECENT_HORIZON = 5 * 3600
-
-# (epoch, % used) of one window in its current period, oldest first.
-Sample = Tuple[float, float]
-
-
-@dataclass(frozen=True)
-class Pace:
-    """exhausted: the limit is used up (pct >= 100).
-    run_out_at: epoch when the current rate reaches 100%, None when it lasts until the reset
-    (or the limit is already exhausted).
-    projected: % used at the reset if the rate holds, None when exhausted."""
-    exhausted: bool
-    run_out_at: Optional[float] = None
-    projected: Optional[float] = None
-
-
-def project_pace(w: Window, now: float, samples: Sequence[Sample] = ()) -> Optional[Pace]:
-    """The pace of window w at time now, or None when the data cannot tell: no percentage,
-    unknown reset or length, a window that has already rolled over, or too little elapsed
-    and too few recent samples.
-
-    samples: the window's earlier readings in this period (UsageHistory). With enough recent
-    ones, the recent rate drives the next PACE_RECENT_HORIZON and the average the rest, so a
-    burst that has stopped no longer warns and one that has just started does."""
-    if w.pct is None or not w.reset or not w.seconds or w.reset <= now:
-        return None
-    if w.pct >= 100:
-        return Pace(exhausted=True)
-    if w.pct <= 0:
-        return None
-    elapsed = w.seconds - (w.reset - now)
-    average = None  # % per second since the window started
-    if PACE_MIN_ELAPSED_SECONDS <= elapsed and PACE_MIN_ELAPSED_SHARE * w.seconds <= elapsed:
-        average = w.pct / elapsed  # elapsed past the window length is bad data: no average
-    recent = recent_rate(samples, w.pct, now)
-    if recent is None:
-        if average is None:
-            return None
-        recent = average
-    left = w.reset - now
-    near = min(left, PACE_RECENT_HORIZON)
-    # Too early for an average: only the near term is projected.
-    far_rate = average if average is not None else 0.0
-    at_horizon = w.pct + recent * near
-    if recent > 0 and at_horizon >= 100:
-        run_out_at = now + (100 - w.pct) / recent
-    elif far_rate > 0 and left > near:
-        run_out_at = now + near + (100 - at_horizon) / far_rate
-    else:
-        run_out_at = None
-    projected = at_horizon + far_rate * (left - near)
-    return Pace(False, run_out_at if run_out_at is not None and run_out_at < w.reset else None,
-                projected)
-
-
-def recent_rate(samples: Sequence[Sample], pct: float, now: float) -> Optional[float]:
-    """% per second from the oldest sample of the last PACE_RECENT_SECONDS to pct now, or
-    None when there are too few samples or they span too little time. Never negative."""
-    recent = [s for s in samples if now - PACE_RECENT_SECONDS <= s[0] <= now]
-    if len(recent) < PACE_RECENT_MIN_SAMPLES:
-        return None
-    t0, pct0 = min(recent)
-    if now - t0 < PACE_RECENT_MIN_SPAN:
-        return None
-    return max(0.0, (pct - pct0) / (now - t0))
-
-
-def most_room(rows: Sequence[AccountRow], now: float,
-              pace_of: Callable[[AccountRow, Window], Optional[Pace]]) -> Optional[AccountRow]:
-    """The Claude account with the most room left, None when none has any.
-
-    Each account is ranked by its tightest plan-wide limit: the % it reaches by the reset at
-    the current pace (pace_of), or the % used now while there is no pace yet; a limit that has
-    already reset counts as 0. Lowest wins, in whole percent so that a second of jitter in the
-    reset times cannot reorder equal accounts; ties go to the earlier row. Left out: other
-    providers (Codex, Antigravity), rows without numbers or with an error (old numbers), and
-    accounts with a plan-wide limit used up. Per-model limits (Fable) bound one model, not the
-    account, so they do not count."""
-    best, best_rank = None, None
-    for row in rows:
-        if row.provider != CLAUDE or row.usage is None or row.error:
-            continue
-        pressures = []
-        for w in row.usage.windows:
-            if w.name or w.pct is None:
-                continue
-            if w.ended(now):
-                pressures.append(0.0)
-                continue
-            if w.pct >= 100:
-                break  # used up
-            pace = pace_of(row, w)
-            pressures.append(pace.projected if pace and pace.projected is not None else w.pct)
-        else:
-            if pressures:
-                rank = (round(max(pressures)),
-                        round(max(w.pct or 0 for w in row.usage.windows if not w.name)))
-                if best_rank is None or rank < best_rank:
-                    best, best_rank = row, rank
-    return best
 
 
 # ---------- claude_usage/view.py ----------
@@ -2697,7 +2911,8 @@ class UsageApp:
                  mapper: Callable[[Callable, Iterable], List] = map_parallel,
                  alerts: Callable[[Sequence[AccountRow]], None] = lambda rows: None,
                  trouble: Callable[..., Optional[ServiceTrouble]] = lambda provider, force=False: None,
-                 last_week: Callable[[], Mapping[str, Sequence[LimitReport]]] = dict):
+                 last_week: Callable[[Sequence[AccountRow]],
+                                     Mapping[str, Sequence[LimitReport]]] = lambda rows: {}):
         """alerts: shown the fresh rows of every menu, to notify when a limit gets close.
         trouble: provider -> what its status page reports (ServiceStatus.trouble).
         last_week: the last 7 days of each account (LastWeek.by_account), asked after the probes."""
@@ -2778,7 +2993,7 @@ class UsageApp:
                                        up_to_date=tag is not None and not newer,
                                        troubles=troubles,
                                        update_error=self._releases.update_error(),
-                                       last_week=self._last_week() if rows else {})
+                                       last_week=self._last_week(rows) if rows else {})
 
     def refresh(self) -> None:
         """Probe every account and ask their status pages now, ignoring the cache."""
@@ -3257,201 +3472,6 @@ class CodexReader:
                 proc.wait(5)
             except subprocess.TimeoutExpired:
                 pass
-
-
-# ---------- claude_usage/history.py ----------
-
-"""Local usage history: every probe's numbers, one JSON line per limit, in
-~/.cache/claude-usage/history.jsonl. It gives pace the recent rate (pace.recent_rate),
---history its CSV, and --report and the menu's last 7 days their numbers. Best effort
-throughout: history that cannot be read or written never breaks the menu.
-
-Several processes write at once (SwiftBar's run every minute, the tray, --force), so each
-line goes out in one os.write on an O_APPEND descriptor, which POSIX never interleaves.
-Windows emulates O_APPEND as a seek and a write, so there the writers also take turns on a
-lock (history_append). The file is trimmed to HISTORY_KEEP_SECONDS once its first line is
-HISTORY_TRIM_AFTER_SECONDS old, unreadable or from the future, or once it outgrows
-HISTORY_MAX_BYTES. A line another process appends during a trim can be lost, which costs one
-sample.
-"""
-
-
-import csv
-import io
-import json
-import os
-import threading
-import time
-from contextlib import suppress
-from math import isfinite
-from typing import Any, Dict, List, Mapping, Optional, Tuple
-
-
-HISTORY_FILE = "history.jsonl"
-# Two full weeks, so --report can set the last 7 days against the 7 before.
-HISTORY_KEEP_SECONDS = 15 * 86400
-HISTORY_TRIM_AFTER_SECONDS = 16 * 86400
-# About twice what a dozen accounts write in that time; a trim over it keeps at most half of it.
-HISTORY_MAX_BYTES = 64 * 1024 * 1024
-# Pace reads only the end of the file: far more than 90 minutes of samples for a dozen accounts.
-HISTORY_TAIL_BYTES = 512 * 1024
-HISTORY_CSV_COLUMNS = ("time", "account", "key", "kind", "name", "pct", "reset")
-# No time in the file is later: near the last year every OS can turn into a date (Windows: 3000).
-HISTORY_LAST_EPOCH = 32_000_000_000
-# Windows: the byte the writers lock, far past the end of the file so no read or write ever
-# touches it (Windows locks are mandatory) and below 2 GB for msvcrt.locking.
-HISTORY_LOCK_OFFSET = 0x7FFFFF00
-
-# Lines of one window: (key, kind, name) -> [(t, pct, reset)].
-Series = Dict[Tuple[str, str, str], List[Tuple[float, float, int]]]
-
-
-class UsageHistory:
-    def __init__(self, directory: str, clock: Clock):
-        self.path = os.path.join(directory, HISTORY_FILE)
-        self._clock = clock
-        self._series: Optional[Series] = None
-        self._writing = threading.Lock()
-
-    def record(self, key: str, usage: Usage) -> None:
-        """Append one line per limit of a fresh probe (cache_key key)."""
-        now = int(self._clock.now())
-        lines = [json.dumps({"t": now, "key": key, "kind": w.kind, "name": w.name,
-                             "pct": w.pct, "reset": w.reset}, separators=(",", ":")) + "\n"
-                 for w in usage.windows if w.pct is not None]
-        self._series = None  # read again with this probe in it
-        try:
-            os.makedirs(os.path.dirname(self.path), exist_ok=True)
-            with self._writing:  # one trim for all the probes that end together, not one each
-                history_append(self.path, lines)
-                self._trim(now)
-        except OSError:
-            pass
-
-    def samples(self, key: str, w: Window) -> List[Sample]:
-        """(t, pct) of window w of account key in w's period, oldest first."""
-        if self._series is None:
-            self._series = self._load_tail()
-        return sorted((t, pct) for t, pct, reset in self._series.get((key, w.kind, w.name), ())
-                      if abs(reset - w.reset) < SAME_PERIOD_SECONDS)
-
-    def pace(self, key: str, w: Window) -> Optional[Pace]:
-        """project_pace with this window's history: the pace the menu, the notifications and
-        the most-room suggestion all use."""
-        return project_pace(w, self._clock.now(), self.samples(key, w))
-
-    def records(self) -> List[Dict[str, Any]]:
-        """Every line still on disk, oldest first; unreadable lines are skipped."""
-        try:
-            with open(self.path, "rb") as f:
-                return parse_history_lines(f.read())
-        except OSError:
-            return []
-
-    def csv(self, labels: Mapping[str, str]) -> str:
-        """--history: one CSV row per line, with local times and the account label (labels:
-        cache_key -> label) when the account is still around."""
-        out = io.StringIO()
-        writer = csv.writer(out, lineterminator="\n")
-        writer.writerow(HISTORY_CSV_COLUMNS)
-        for r in self.records():
-            writer.writerow([local_time(r["t"]), labels.get(r["key"], ""), r["key"], r["kind"],
-                             r["name"], r["pct"], local_time(r["reset"]) if r["reset"] else ""])
-        return out.getvalue()
-
-    def _load_tail(self) -> Series:
-        series: Series = {}
-        try:
-            with open(self.path, "rb") as f:
-                size = f.seek(0, os.SEEK_END)
-                f.seek(max(0, size - HISTORY_TAIL_BYTES))
-                data = f.read()
-        except OSError:
-            return series
-        if size > HISTORY_TAIL_BYTES:
-            data = data[data.find(b"\n") + 1:]  # the first line is cut
-        for r in parse_history_lines(data):
-            series.setdefault((r["key"], r["kind"], r["name"]), []).append(
-                (r["t"], r["pct"], r["reset"]))
-        return series
-
-    def _trim(self, now: int) -> None:
-        with open(self.path, "rb") as f:
-            first = parse_history_lines(f.readline())
-            size = os.fstat(f.fileno()).st_size
-        # A first line from the future (the clock was ahead) would never get old.
-        good = first and (now - HISTORY_TRIM_AFTER_SECONDS <= first[0]["t"]
-                          <= now + SAME_PERIOD_SECONDS)
-        if good and size <= HISTORY_MAX_BYTES:
-            return
-        with open(self.path, "rb") as f:  # line by line: the file may be HISTORY_MAX_BYTES long
-            kept = [line for line in f for r in parse_history_lines(line)
-                    if now - HISTORY_KEEP_SECONDS <= r["t"] <= now + SAME_PERIOD_SECONDS]
-        if size > HISTORY_MAX_BYTES:  # keep the newest lines, up to half of it
-            room = HISTORY_MAX_BYTES // 2
-            for i in range(len(kept) - 1, -1, -1):
-                room -= len(kept[i])
-                if room < 0:
-                    kept = kept[i + 1:]
-                    break
-        # Per thread too: the tray builds a new UsageHistory for each redraw and refresh.
-        tmp = "%s.%d.%d.tmp" % (self.path, os.getpid(), threading.get_ident())
-        try:
-            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
-            with os.fdopen(os.open(tmp, flags, 0o600), "wb") as f:  # private, as history_append
-                f.writelines(kept)
-            os.replace(tmp, self.path)
-        except OSError:
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-
-
-def history_append(path: str, lines: List[str]) -> None:
-    """Append lines to path, each in one write; raises OSError."""
-    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
-    fd = os.open(path, flags, 0o600)
-    try:
-        if os.name != "nt":
-            for line in lines:
-                os.write(fd, line.encode("utf-8"))
-            if os.fstat(fd).st_mode & 0o077:  # the trim of an earlier version left it 0644
-                with suppress(OSError):  # another owner, or a disk without file modes
-                    os.fchmod(fd, 0o600)
-            return
-        import msvcrt  # Windows only
-        os.lseek(fd, HISTORY_LOCK_OFFSET, os.SEEK_SET)
-        msvcrt.locking(fd, msvcrt.LK_LOCK, 1)  # retries for about 10 s, then OSError
-        try:
-            for line in lines:
-                os.write(fd, line.encode("utf-8"))  # O_APPEND: the runtime seeks to the end
-        finally:
-            os.lseek(fd, HISTORY_LOCK_OFFSET, os.SEEK_SET)
-            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-    finally:
-        os.close(fd)
-
-
-def parse_history_lines(data: bytes) -> List[Dict[str, Any]]:
-    """The valid lines of history.jsonl, as written by UsageHistory.record."""
-    out = []
-    for line in data.decode("utf-8", "replace").splitlines():
-        try:
-            r = json.loads(line)
-            r = {"t": int(r["t"]), "key": str(r["key"]), "kind": str(r["kind"]),
-                 "name": str(r.get("name") or ""), "pct": float(r["pct"]),
-                 "reset": int(r.get("reset") or 0)}
-        except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
-            continue
-        # JSON as Python reads it allows NaN and numbers too big for a percentage or a date.
-        if isfinite(r["pct"]) and all(0 <= r[k] <= HISTORY_LAST_EPOCH for k in ("t", "reset")):
-            out.append(r)
-    return out
-
-
-def local_time(epoch: float) -> str:
-    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(epoch))
 
 
 # ---------- claude_usage/status.py ----------
