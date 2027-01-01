@@ -14,7 +14,8 @@ Each group is one account:
 - `Cx`: OpenAI Codex. 5-hour limit % / weekly limit %. The menu also shows the plan and the email.
 - `Ag`: Google Antigravity (`agy`). The weekly limit % of each model group.
 
-The numbers use the normal system text color by default at every level. Click it to see account names and how long until each limit resets.
+The numbers use the normal system text color by default at every level. Click it to see account names and how long until each limit resets,
+with the weekday and local time when that is more than a day away.
 A limit that is on course to run out before its reset gets a "will run out before the reset"
 warning. The menu is in Vietnamese by default; click "Switch to English" to change it.
 

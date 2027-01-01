@@ -150,6 +150,15 @@ class CurrentNumbers(unittest.TestCase):
         with FakeServer({tok("WORK"): self.plan}) as server:
             return run_plugin(self.home, server, *args, **kw).splitlines()[0].split(" |")[0]
 
+    def test_a_reset_days_away_says_its_local_weekday_and_hour(self):
+        # Midnight UTC three days on, which is 07:00 in Vietnam.
+        reset = (self.now // DAY + 3) * DAY
+        self.cache(claude_usage(10.0, self.now + HOUR, 8.0, reset), age=60)
+        with FakeServer() as server:
+            menu = run_plugin(self.home, server, extra_env={"TZ": "ICT-7", "CLAUDE_USAGE_LANG": "en"})
+        self.assertRegex(menu, r"Weekly: 8%%  \(resets in 2d.*, %s 07:00\)\n"
+                         % time.strftime("%a", time.gmtime(reset)))
+
     def test_a_limit_that_reset_since_the_last_check_is_checked_again_at_once(self):
         self.cache(claude_usage(100.0, self.now - 10, 8.0, self.now + 3 * DAY), age=60)
         self.assertEqual(self.title(), "W 13/8/50")
@@ -185,9 +194,13 @@ class CurrentNumbers(unittest.TestCase):
             self.assertEqual(self.title("--statusline", stdin=junk, extra_env=env), "E 10/30")
 
 
+# The weekday and hour of a reset days away: they depend on when and where the test runs.
+RESET_DAY = re.compile(r"(?<=, )(\d\d:\d\d (thứ \w+|Chủ nhật)|(Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d\d:\d\d)(?=\))")
+
+
 class GoldenSwiftBar(unittest.TestCase):
     def check(self, name: str, lang: str = ""):
-        got = render(name, extra_env={"CLAUDE_USAGE_LANG": lang} if lang else None)
+        got = RESET_DAY.sub("<RESET DAY>", render(name, extra_env={"CLAUDE_USAGE_LANG": lang} if lang else None))
         path = os.path.join(GOLDEN, "swiftbar_%s%s.txt" % (name, "_" + lang if lang else ""))
         if os.environ.get("UPDATE_GOLDEN"):
             os.makedirs(GOLDEN, exist_ok=True)

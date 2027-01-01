@@ -699,6 +699,10 @@ CATALOG: Dict[str, Dict[str, str]] = {
     "pace_exhausted": {VI: "Đã hết hạn mức, dùng lại được {left}", EN: "Limit reached, back {left}"},
     "left_now": {VI: "ngay bây giờ", EN: "now"},
     "left_prefix": {VI: "sau ", EN: "in "},
+    # A reset more than a day away. {left}: "sau 2 ngày 21 giờ" / "in 2d 21h".
+    "reset_day": {VI: "{left}, {time} {day}", EN: "{left}, {day} {time}"},
+    "weekdays": {VI: "thứ Hai,thứ Ba,thứ Tư,thứ Năm,thứ Sáu,thứ Bảy,Chủ nhật",
+                 EN: "Mon,Tue,Wed,Thu,Fri,Sat,Sun"},
     "unit_day": {VI: "{n} ngày", EN: "{n}d"},
     "unit_hour": {VI: "{n} giờ", EN: "{n}h"},
     "unit_minute": {VI: "{n} phút", EN: "{n}m"},
@@ -2232,6 +2236,7 @@ def most_room(rows: Sequence[AccountRow], now: float,
 
 
 import re
+import time
 from dataclasses import dataclass
 from typing import Callable, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
@@ -2387,6 +2392,19 @@ class Presenter:
         if left <= 0:  # never "0 minutes" early: duration() rounds up
             return self._tr("left_now")
         return self._tr("left_prefix") + self.duration(left)
+
+    def reset_time(self, epoch: int) -> str:
+        """time_left of a reset and, more than a day away, its weekday and local time to the
+        nearest minute: "sau 2 ngày 21 giờ, 14:00 thứ Hai" / "in 2d 21h, Mon 14:00"."""
+        left = self.time_left(epoch)
+        if epoch - self._clock.now() <= 86400:
+            return left
+        try:
+            local = time.localtime(epoch + 30)
+        except (OverflowError, ValueError, OSError):  # bad data: no calendar holds it
+            return left
+        return self._tr("reset_day", left=left, time=time.strftime("%H:%M", local),
+                        day=self._tr("weekdays").split(",")[local.tm_wday])
 
     def session_line(self, r: AccountRow) -> str:
         """One account for a Claude Code status line: its bar numbers, then its tightest limit
@@ -2591,7 +2609,7 @@ class Presenter:
                     continue
                 text = tr("model_line", name=name, pct="%d" % round(w.pct))
                 if w.reset:  # 0: unknown
-                    text += tr("reset_suffix", left=self.time_left(w.reset))
+                    text += tr("reset_suffix", left=self.reset_time(w.reset))
                 items.append(MenuItem(text, color=self.color(w.pct)))
                 warning = self.pace_item(r, w)
                 if warning:

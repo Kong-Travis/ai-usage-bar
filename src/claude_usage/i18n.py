@@ -31,6 +31,10 @@ CATALOG: Dict[str, Dict[str, str]] = {
     "pace_exhausted": {VI: "Đã hết hạn mức, dùng lại được {left}", EN: "Limit reached, back {left}"},
     "left_now": {VI: "ngay bây giờ", EN: "now"},
     "left_prefix": {VI: "sau ", EN: "in "},
+    # A reset more than a day away. {left}: "sau 2 ngày 21 giờ" / "in 2d 21h".
+    "reset_day": {VI: "{left}, {time} {day}", EN: "{left}, {day} {time}"},
+    "weekdays": {VI: "thứ Hai,thứ Ba,thứ Tư,thứ Năm,thứ Sáu,thứ Bảy,Chủ nhật",
+                 EN: "Mon,Tue,Wed,Thu,Fri,Sat,Sun"},
     "unit_day": {VI: "{n} ngày", EN: "{n}d"},
     "unit_hour": {VI: "{n} giờ", EN: "{n}h"},
     "unit_minute": {VI: "{n} phút", EN: "{n}m"},

@@ -1,7 +1,10 @@
 """Menu model: countdowns, colors, title, update and error items."""
 import srcpath  # noqa: F401  (must come first)
 
+import os
+import time
 import unittest
+from unittest import mock
 
 from claude_usage.domain import (AGY, CLAUDE, CODEX, FIVE_HOUR, FIVE_HOUR_SECONDS, WEEK_SECONDS,
                                  WEEKLY, AccountRow, Usage, Window)
@@ -68,6 +71,53 @@ class TimeLeft(unittest.TestCase):
         self.assertEqual(p.time_left(NOW + 61), "in 2m")
         self.assertEqual(p.time_left(NOW + 3660), "in 1h 1m")
         self.assertEqual(p.time_left(NOW + 86400 + 3 * 3600), "in 1d 3h")
+
+
+@unittest.skipUnless(hasattr(time, "tzset"), "the time zone of a process cannot be set here")
+class ResetDay(unittest.TestCase):
+    """A reset more than a day away also says its weekday and local time."""
+    NOON = 1804870800  # Friday 2027-03-12 12:00 in New York; summer time starts on the 14th
+    HOUR, DAY = 3600, 86400
+
+    def setUp(self):
+        # Rules written out, so the test needs no time zone database.
+        zone = mock.patch.dict(os.environ, {"TZ": "EST5EDT,M3.2.0,M11.1.0"})
+        zone.start()
+        time.tzset()
+        self.addCleanup(time.tzset)  # runs after zone.stop
+        self.addCleanup(zone.stop)
+
+    def line(self, left, lang="en", pct=5.0):
+        clock = mock.Mock(now=lambda: float(self.NOON))
+        p = Presenter(clock, Translator(lang), "1.2.2", REPO_URL, 70, 90, 3)
+        r = row("C", Usage((Window(WEEKLY, pct, self.NOON + left, WEEK_SECONDS),)))
+        return p.account_items(r)[1].text, p.session_line(r)
+
+    def test_weekday_and_hour_in_both_languages(self):
+        left = 2 * self.DAY + 21 * self.HOUR
+        self.assertEqual(self.line(left)[0], "Weekly: 5%  (resets in 2d 21h, Mon 10:00)")
+        self.assertEqual(self.line(left, "vi")[0], "Tuần: 5%  (reset sau 2 ngày 21 giờ, 10:00 thứ Hai)")
+        self.assertEqual(self.line(left - self.DAY, "vi")[0],
+                         "Tuần: 5%  (reset sau 1 ngày 21 giờ, 10:00 Chủ nhật)")
+
+    def test_the_hour_is_the_one_on_the_clock_after_the_time_change(self):
+        # 48 hours later the clock reads 13:00, not 12:00; 24 hours later it has not changed yet.
+        self.assertEqual(self.line(2 * self.DAY)[0], "Weekly: 5%  (resets in 2d, Sun 13:00)")
+        self.assertEqual(self.line(self.DAY + 60)[0], "Weekly: 5%  (resets in 1d, Sat 12:01)")
+
+    def test_a_day_away_or_less_is_unchanged(self):
+        self.assertEqual(self.line(self.DAY)[0], "Weekly: 5%  (resets in 1d)")
+        self.assertEqual(self.line(5 * self.HOUR)[0], "Weekly: 5%  (resets in 5h)")
+
+    def test_a_reset_that_moves_by_a_second_keeps_its_minute(self):
+        for jitter in (-2, 0, 2):
+            self.assertIn(", Sun 13:00)", self.line(2 * self.DAY + jitter)[0])
+
+    def test_the_status_line_stays_short(self):
+        self.assertEqual(self.line(2 * self.DAY)[1], "C 5  Weekly: 5%  (resets in 2d)")
+
+    def test_a_reset_no_calendar_can_hold_keeps_its_countdown(self):
+        self.assertRegex(self.line(10 ** 17)[0], r"^Weekly: 5%  \(resets in \d+d( \d+h)?\)$")
 
 
 class Colors(unittest.TestCase):
